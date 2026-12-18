@@ -11,6 +11,12 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 `hyai doctor` tells you when a newer version is out.
 
+## [0.32.1] - 2026-12-18
+
+### Changed
+- The README on GitHub opens with the Blast logo and shows what `blast --help`
+  looks like in a terminal. The command line itself is the same as 0.32.0.
+
 ## [0.32.0] - 2026-12-18
 
 ### Added

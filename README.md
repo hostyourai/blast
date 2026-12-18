@@ -1,4 +1,13 @@
-# Blast
+<p align="center">
+  <img src=".github/assets/blast-banner.png" alt="Blast: your coding agent, on open models in Europe" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://hostyourai.com/blast">Website</a> ·
+  <a href="https://hostyourai.com/blast/docs">Docs</a> ·
+  <a href="https://github.com/hostyourai/blast/releases">Releases</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
 Blast runs your own coding agent on open models hosted in Europe.
 
@@ -11,6 +20,10 @@ Then, in your project:
 ```sh
 blast
 ```
+
+<p align="center">
+  <img src=".github/assets/blast-help.png" alt="blast --help in a terminal: the Blast logo, how to start and the agents it runs" width="720">
+</p>
 
 `blast` is a thin layer. It contains no agent of its own: it sets up the agent
 you already use (Claude Code, Codex, OpenCode, Pi, Hermes Agent or T3 Code) for
