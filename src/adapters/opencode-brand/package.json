@@ -1,0 +1,7 @@
+{
+  "name": "hyai-opencode-brand",
+  "private": true,
+  "type": "module",
+  "exports": { "./tui": "./tui.tsx" },
+  "oc-themes": ["themes/hostyourai.json"]
+}

@@ -1,0 +1,31 @@
+# The tests of a pull request, on the oldest Node the package supports
+# (package.json engines) and the current one. The package has no
+# dependencies, so there is nothing to install.
+#
+# Every action is pinned to a full commit; the tag it came from is in the
+# comment. Update both together, and in release.yml.
+name: Test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+
+      - run: npm test

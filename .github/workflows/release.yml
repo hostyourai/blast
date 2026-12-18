@@ -1,0 +1,66 @@
+# A tag v<version> is a release: run the tests, pack the package and publish
+# it as a GitHub release with its checksum and the changelog section of that
+# version. The tarball is built here, from this repository's own source, so
+# anyone can trace it. The same version is also offered by the Blast installer
+# at hostyourai.com.
+#
+# Every action is pinned to a full commit; the tag it came from is in the
+# comment. Update both together.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - name: Check the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "tag $GITHUB_REF_NAME is not v<x.y.z>"; exit 1; }
+          package="$(node -p "require('./package.json').version")"
+          [ "$version" = "$package" ] || { echo "tag $GITHUB_REF_NAME, package.json $package"; exit 1; }
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Test
+        run: npm test
+
+      - name: Pack
+        run: |
+          file="$(npm pack --silent)"
+          mv "$file" "blast-$VERSION.tgz"
+          sha256sum "blast-$VERSION.tgz" > "blast-$VERSION.tgz.sha256"
+          cat "blast-$VERSION.tgz.sha256"
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk -v head="## [$VERSION]" '
+            index($0, "## [") == 1 { if (on) exit; on = (index($0, head) == 1); next }
+            on { print }
+          ' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no section for $VERSION"; exit 1; }
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --verify-tag \
+            --title "Blast $VERSION" \
+            --notes-file notes.md \
+            "blast-$VERSION.tgz" "blast-$VERSION.tgz.sha256"

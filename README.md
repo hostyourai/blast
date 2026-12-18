@@ -1,0 +1,956 @@
+# Blast
+
+Blast runs your own coding agent on open models hosted in Europe.
+
+```sh
+curl -fsSL https://hostyourai.com/cli/blast/install.sh | sh
+```
+
+Then, in your project:
+
+```sh
+blast
+```
+
+`blast` is a thin layer. It contains no agent of its own: it sets up the agent
+you already use (Claude Code, Codex, OpenCode, Pi, Hermes Agent or T3 Code) for
+the HostYourAI router and starts it in the current folder. You keep your agent,
+its commands and your habits; every request to a model goes to the HostYourAI
+router in the EU. The first time, `blast setup` signs you in and checks that
+everything is in place.
+
+Seats, plans and prices are on https://hostyourai.com/blast.
+
+A fair expectation: the open models on the router are good at everyday coding
+work, and they are not the same as the largest closed models. What you get is
+your own agent with its traffic in Europe, on a seat or per token.
+
+The same program also answers to `hyai`, its earlier name. Settings, variables
+and folders still carry that name (`~/.config/hyai`, `HYAI_API_KEY`), so both
+commands share one setup.
+
+## Requirements
+
+- A Mac or a Linux machine (on Windows: WSL). Nothing has to be installed
+  first: the installer brings its own Node.
+- The agent you want to use, installed by you (see "Another agent").
+- A HostYourAI account with a key, or a key for a router of your own (see
+  "Your own router").
+
+## Install
+
+```sh
+curl -fsSL https://hostyourai.com/cli/blast/install.sh | sh
+```
+
+Nothing runs as root and it never uses sudo. What it does, in order:
+
+1. **Node.** It downloads its own Node from nodejs.org, checks it against the
+   SHA-256 written in the script, and puts it in `~/.blast/runtime`. Your own
+   Node, if you have one, is left alone.
+2. **blast.** It downloads the blast package from the same place as the
+   script, checks it against the `.sha256` published next to it, and installs
+   it with that Node into `~/.blast/lib`. A failed install leaves the one from
+   before in place.
+3. **The launcher.** `~/.blast/bin/blast` runs blast on its own Node, whatever
+   else is on your PATH.
+4. **PATH.** It adds one line for `~/.blast/bin` to the startup file of your
+   shell (`~/.zshrc`, `~/.bashrc`, `~/.bash_profile`, `~/.profile` or fish's
+   `conf.d/blast.fish`), once. Open a new terminal afterwards.
+
+Running it again repairs an install and brings it to the version in the
+script. Read the script first if you like: it is short.
+
+| Setting | What it does |
+|---|---|
+| `BLAST_NO_MODIFY_PATH=1` | no line in your shell's startup file; the installer prints it |
+| `BLAST_NODE_MIRROR` | a mirror of `https://nodejs.org/dist`, for a network that blocks nodejs.org |
+| `BLAST_HOME` | another folder than `~/.blast` |
+
+Through a mirror the SHA-256 in the script still decides what is accepted.
+
+The installer does not install an agent. `blast run <agent>` prints the
+install command of an agent that is missing, and stops.
+
+By hand, on a machine with Node 20 or newer, it is one line, which works on
+every npm from 10 to 12:
+
+```sh
+npm install -g --allow-remote=root https://hostyourai.com/cli/hyai-code-latest.tgz
+```
+
+`--allow-remote=root` is what npm 12 needs to install from a web address (its
+`allow-remote` setting defaults to `none`); it allows only the one address on
+the command line. Your npm settings are never changed. An npm from before the
+setting ignores the flag (npm 10 silently, npm 11.0 to 11.15 with a warning
+about an unknown option).
+
+### Download
+
+- **The installer**, the one line above:
+  `curl -fsSL https://hostyourai.com/cli/blast/install.sh | sh`.
+- **The package as a file**:
+  https://hostyourai.com/cli/blast/blast-latest.tgz is always the newest
+  release, with its checksum next to it at
+  https://hostyourai.com/cli/blast/blast-latest.tgz.sha256. Check it and
+  install it with your own Node 20 or newer:
+
+  ```sh
+  curl -fsSLO https://hostyourai.com/cli/blast/blast-latest.tgz
+  curl -fsSLO https://hostyourai.com/cli/blast/blast-latest.tgz.sha256
+  shasum -a 256 -c blast-latest.tgz.sha256
+  npm install -g ./blast-latest.tgz
+  ```
+
+- **The source** is on GitHub at https://github.com/hostyourai/blast, under
+  the MIT licence. Every release, with its notes:
+  https://github.com/hostyourai/blast/releases/latest.
+
+### When the installer cannot finish
+
+- **Run as root or with sudo**: the installer refuses. blast installs into
+  your own home folder; a blast installed as root cannot update itself.
+- **nodejs.org is blocked on your network**: the download fails and the
+  installer says which address. Point it at a mirror your company allows
+  (`BLAST_NODE_MIRROR`).
+- **Another system**: the installer runs on macOS (Apple silicon or Intel) and
+  Linux (x64 or arm64). Elsewhere, install by hand with npm.
+- **`blast` is not found afterwards**: open a new terminal, or run the PATH
+  line the installer printed.
+
+### Windows
+
+On Windows, blast runs under WSL: the install there is the Linux install
+above, and everything in this document works as it does on Linux. The
+installer is a shell script, so PowerShell and cmd have no one-line install.
+
+## Login
+
+Create a key at https://hostyourai.com/app/api-keys, then:
+
+```sh
+blast login
+```
+
+The input stays hidden. The key is checked against the router (a read of the
+model list, nothing else) and only stored when the router accepts it. `blast
+login` signs in at hostyourai.com, also when another router was used before;
+`--router` and `HYAI_BASE_URL` choose another address.
+
+On a terminal, a router that offers sign-in in the browser gets it: `blast
+login` opens the router's approval page with a short code, you check the code,
+sign in if asked, choose the team and approve, and blast stores the key the
+router makes for you. A router without browser sign-in (hostyourai.com today)
+asks you to paste a key. `blast login --key`, a pipe or CI always paste a key.
+
+Each router and team you sign in to is kept. `blast whoami` lists them and
+`blast login --use <number or name>` switches to another one.
+
+`blast logout` removes the active key; your other sign-ins stay.
+
+## Blast seats
+
+A Blast seat belongs to your HostYourAI account and covers coding sessions on
+the seat's model. Your ordinary HostYourAI key runs it: there is no separate
+seat key. Seats and their prices are on https://hostyourai.com/blast.
+
+With a seat, a session you start with `blast` or `blast run <agent>`:
+
+- runs on your seat, in every agent (Claude Code, Codex, OpenCode, Pi,
+  Hermes Agent, T3 Code), and gives the seat back when it ends;
+- starts on the seat's model;
+- lists the seat's model only, because that is what the seat covers. A
+  machine of your own and a model you set yourself stay on the list.
+
+Every model of the router, paid per token from your credits with the same key:
+
+```sh
+blast run claude --pay-as-you-go
+```
+
+`blast whoami` shows your seats and what is left of their allowance, as the
+router gives it. A session prints at its start which models run on a seat and
+that every other model is pay as you go.
+
+### Your own Claude login and your seat
+
+With a seat and a Claude login of your own on this machine (a subscription or
+an Anthropic key), `blast run claude` starts Claude Code on your own Claude
+account with your seat's models added to `/model`. A Claude model runs on your
+Claude account, a seat model on your seat. When your Claude usage limit is
+reached, the session goes on on your seat's fast lane until the limit resets,
+and the status line says which lane you are on.
+
+A relay on `127.0.0.1` sends each request to one of the two: your Claude login
+never goes to HostYourAI, and your HostYourAI key never goes to Anthropic. It
+only takes connections from your own user that carry the session's relay
+header. `BLAST_OWN_LOGIN=0` keeps a session on the seat only.
+
+<!-- blast-unlimited -->
+## Pay as you go
+
+You do not need a Blast plan to use Blast. On an ordinary HostYourAI API key
+every request is paid per token from your prepaid credits, at the rates on
+https://hostyourai.com/pricing. There is no monthly price and nothing to
+cancel; when the credits are used up, the agent stops.
+
+Make a key at https://hostyourai.com/app/api-keys and sign in with it:
+
+```sh
+blast login --key
+```
+
+With a plan on the same account, a session runs on your plan. To run one
+session on your credits instead, add `--pay-as-you-go`:
+
+```sh
+blast run claude --pay-as-you-go
+```
+<!-- /blast-unlimited -->
+
+## First session
+
+```sh
+cd your-project
+blast
+```
+
+`blast` on its own is short for `blast code`, and `blast -c` continues the
+last session. It starts your default agent: OpenCode, unless you set another
+(`blast config set agent claude`).
+
+`blast code` reads the live model list, writes the agent configuration, prints
+one line that says which model it starts on and why, and opens the agent in the
+current directory. Everything you put after `code` goes to the agent as typed:
+
+```sh
+blast code --continue                  # continue the last session
+blast code run "explain this repo"     # one non-interactive turn
+blast code -m hostyourai/Qwen/Qwen3.8-27B
+```
+
+### Another agent
+
+The model choice, the key and the warm-only rule are the same for every agent;
+`blast run` starts the one you name:
+
+```sh
+blast run claude                        # Claude Code
+blast run claude -p "fix the failing test"
+blast run codex                         # Codex CLI
+blast run codex exec "fix the failing test"
+blast run opencode                      # the same as blast code
+blast run pi                            # Pi, with your own Pi setup and the router's models on top
+blast run hermes                        # Hermes Agent, with your own Hermes config
+blast run t3                            # T3 Code, with Claude Code, Codex, OpenCode and Pi inside it
+```
+
+Each agent is an independent project that you install yourself; blast
+contains none of them. `blast run <agent>` prints the install command when it
+is missing. Claude Code is Anthropic's own software and Codex is OpenAI's; you
+install them and accept their terms yourself. `blast config set agent codex`
+makes another agent the default for `blast` and `blast code`.
+
+Nothing is written to `~/.claude` or `~/.codex`. For Codex the provider is
+passed on the command line and the key through the environment. For Claude
+Code the router address, the key, the model and the real context window of
+that model go through the environment, and an `ANTHROPIC_API_KEY` in your shell
+is left out of the session so the router key is used.
+
+The model picker inside the agent (`/model`) lists the router's models, not the
+agent's own: blast hands Claude Code a settings file of its own and Codex a
+model catalogue of its own, both written to `~/.cache/hyai/`. In Claude Code a
+row shows the model's name, the id that `--model` takes, where it runs and its
+context window; rows you added yourself (`modelPicker` in your own
+`~/.claude/settings.json`, or `ANTHROPIC_CUSTOM_MODEL_OPTION`) stay under the
+router's. One thing to know in Claude Code: in its picker, Enter saves the
+choice as your default in your own `~/.claude/settings.json`, which your
+regular `claude` would then try to use. Press `s` to switch for this session
+only, or set a default with `blast config set model <id>`.
+
+### Coming back to a session
+
+When Claude Code or Codex exits it prints a resume command of its own
+(`claude --resume <id>`, `codex resume <id>`). Typed like that the session
+comes back without the router: no router models in `/model`, and Claude Code
+says "Session model ... could not be restored, using sonnet instead". Put
+`blast run` in front, which blast prints as the last line when the agent exits:
+
+```sh
+blast run claude --resume <id>          # that session, on the router
+blast run claude --continue             # the last session in this folder
+blast run codex resume <id>
+blast run codex resume --last
+```
+
+The line names this session and no other: blast gives Claude Code its session
+id when it starts it. Where blast cannot know the id (Claude Code with
+`--continue`, and Codex always) the line comes without one and the agent shows
+its own list to pick from.
+
+Everything after the agent's name goes to the agent as typed, so its other
+resume options work the same way. The session comes back on the model blast
+starts on; add `--model <id>` for another one.
+
+### Pi
+
+[Pi](https://pi.dev) (MIT) runs as your own Pi: `blast run pi` loads your own
+agent directory (`~/.pi/agent`, or the one `PI_CODING_AGENT_DIR` names) with
+your settings, extensions, MCP servers, logins and sessions, exactly as a
+plain `pi` does. The router comes on top as one provider, `hostyourai`, with
+the models your key can use, and the session starts on the router's main
+model.
+
+Nothing is written into `~/.pi/agent`. For each launch blast writes one small
+extension file in its own cache (`~/.cache/hyai/pi/hyai-router-<id>.js`),
+starts Pi with `pi -e <that file> --provider hostyourai --model <main model>`
+and removes the file when Pi exits. The extension registers the provider for
+that process only. The key is not in the file: the extension reads
+`HYAI_API_KEY`, which blast sets for the session, from Pi's environment.
+
+Because it is your own Pi, your own Pi extensions and MCP servers run in that
+session too, with `HYAI_API_KEY` (your router key) in their environment, the
+same way they see any other variable of your shell. Only install extensions
+you trust with it.
+
+- Your own choice wins: with `--model`, `--models` or `--provider` on the
+  command line blast adds the provider and leaves the model to you, and a
+  session you continue (`-c`, `--resume`, `--session`, `--fork`) keeps the
+  model it had. Your own providers stay in `/model` next to the router's.
+- Pi's own commands run as typed: `blast run pi install <package>`,
+  `blast run pi mcp list`, `blast run pi auth login <provider>`.
+- The thinking level you pick in Pi (`/thinking`, `--thinking`, or your
+  `defaultThinkingLevel`) is sent to the router as `reasoning_effort` for
+  every model the router names effort values for.
+- Every request names Pi (`User-Agent: pi/unknown (hyai-code/<version>)`,
+  for every Pi version; Pi 0.73 names only the OpenAI SDK) and carries the
+  launch id. Pi has no OpenTelemetry, so it reports no sessions or tools; the
+  router still logs every request.
+- Every model's context window is the one the router states for it, Autopilot
+  included. A router that states none for a model leaves Pi on 131,072 tokens.
+
+### Hermes Agent
+
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) (MIT, by Nous
+Research) runs as your own Hermes: `blast run hermes` loads your own `~/.hermes`
+(config, providers, fallback, MCP servers, skills, memory, sessions) and
+changes nothing in it. The router is the endpoint of that one session:
+
+```sh
+blast run hermes                        # a chat on the router's main model
+blast run hermes -m zai-org/GLM-5.3 --reasoning high
+blast run hermes -q "fix the failing test" --oneshot
+blast run hermes -c                     # continue the last session
+```
+
+Install Hermes with `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`
+or its desktop package. A Hermes that was never set up works too.
+
+How it works. Hermes runs every session in a background gateway that takes a
+key only from `--api-key` and records its own command line in
+`~/.hermes/spawn-ledger.json`, so the router key cannot go to Hermes. blast
+runs a small relay on `127.0.0.1` while Hermes runs and starts
+`hermes chat --cli --provider custom --base-url http://127.0.0.1:<port>/v1 --api-key hyai-run-hermes --model <main model>`.
+`hyai-run-hermes` is no secret: the relay adds your router key only for a
+connection from a process of your own user (it checks the owner of the other
+end, with `/proc/net/tcp` on Linux and `lsof` on macOS), only for the router's
+`/v1`, and never for a web page. Another user on the same machine gets
+nothing. `blast run hermes` runs on macOS and Linux.
+
+- Subagents (`delegate_task`) and background tasks (titles, compression,
+  vision) use the session's endpoint and model, unless your own `config.yaml`
+  pins `delegation` or an `auxiliary` task to another provider. Your
+  `fallback_providers` stay yours.
+- The session runs in Hermes's classic interface: Hermes's TUI and desktop app
+  take no endpoint for one session.
+- `blast run hermes -c` and `--resume` continue a session started through
+  blast: the relay has the same port for a router every time. When another
+  `blast run hermes` session holds that port, close it first (blast says so).
+- `blast run hermes` starts a session; a prompt goes after `-q`. For anything
+  else (Hermes's own commands, `--version`, a provider of your own) blast
+  answers in one line: run `hermes <command>` directly.
+- Without a terminal use `-q "..." --oneshot`. The first start of Hermes's
+  gateway can take half a minute.
+- Every request names Hermes (`User-Agent: hermes-agent/unknown
+  (hyai-code/<version>)`; Hermes's own requests name only the OpenAI SDK) and
+  carries the launch id.
+- Hermes is an agent with wide reach on your machine (shell, browser, memory,
+  messaging gateways). It runs under your account, with your own Hermes
+  settings and approvals; blast changes none of them.
+
+### T3 Code
+
+[T3 Code](https://github.com/pingdotgg/t3code) (MIT, by T3 Tools) is a desktop,
+web and phone interface that runs the coding agents installed on your machine.
+It has no model access of its own, so `blast run t3` does not wrap it: it
+starts T3 Code (`t3`) with the agents underneath set up exactly the way
+`blast run claude`, `blast run codex` and `blast` set them up. Install T3 Code
+with `curl -fsSL https://t3.codes/install.sh | sh` (or
+`brew install --cask t3-code`), and the agents you want to use in it.
+
+```sh
+blast run t3                            # HostYourAI in your T3 Code app (Mac, asks first), else the browser
+blast run t3 serve                      # the same, without the app or the browser
+```
+
+On a Mac with the T3 Code desktop app installed, a plain `blast run t3` asks
+once whether to add HostYourAI to that app. On yes it adds two providers to
+the app's own settings, **HostYourAI** (Claude Code) and **HostYourAI
+(Codex)**, with the router's models, next to your own Claude and Codex, and
+(when Pi is installed) a third, **HostYourAI (Pi)**, on an agent directory of
+blast's own, and opens the app; pick them in a thread's model menu. No extra
+server runs. T3 keeps a key it did not get through its own Settings form in its
+settings file, so your router key is stored in `~/.t3/userdata/settings.json`
+(readable only by you); blast says so before it asks. Run `blast run t3` again
+to refresh the models or the key; remove the providers in T3 under Settings,
+Providers.
+
+On no (or without a terminal to ask in), blast runs the T3 server in the
+terminal and hands it to the app with a one-time pairing link (`t3 pair`):
+the app asks "Add the backend at http://localhost:...?" and shows it as a
+separate environment. Ctrl-C in the terminal stops it. Any argument after
+`t3` goes to T3 as before; `HYAI_T3_APP=browser` keeps the browser tab, and
+`HYAI_T3_APP=/path/to/T3 Code.app` picks another app.
+
+- Claude Code and Codex are decided one by one, with the same rule as for
+  `blast run claude` and `blast run codex`. So Claude Code can run on your own
+  subscription while Codex runs on the router's models.
+- The router's models (and Autopilot, or a team's route) appear in T3's model
+  picker under Claude and Codex. On your own login they sit next to your own
+  Claude or OpenAI models. Thread titles, commit messages and branch names
+  move to a router model when T3's default for them would not run here.
+- OpenCode inside T3 runs on the router's models, with the same config as
+  `blast`. Turn OpenCode on in T3 (Settings, Providers) to use it.
+- Pi inside T3 runs on the router's models, on an agent directory of blast's
+  own (`~/.local/share/hyai/pi/<router>`, not your `~/.pi/agent`: T3 starts Pi
+  itself and takes no arguments for it); blast turns it on unless you switched
+  it on or off in T3.
+- T3 runs on a data folder of its own, `~/.local/share/hyai/t3`, so a T3 app
+  or background service you already use keeps its own server, threads and
+  settings. blast only writes the model lists and those two defaults there;
+  everything you change in T3 stays. Set `T3CODE_HOME` or pass `--base-dir` to
+  use another folder; blast then leaves its settings alone.
+- The key is never written to a file there. It travels in the environment of
+  the T3 server, which hands it to the agents. Your own Codex launch arguments
+  (in T3, or in `T3CODE_CODEX_LAUNCH_ARGS`) come after blast's and win.
+- In the router's Logs and Usage these requests show as T3 Code.
+
+### Your own Claude or ChatGPT login on a team router
+
+On a team router, Claude Code and Codex can run two ways: on the router's own
+models (your router key pays), or on your OWN login (a Claude subscription or
+Anthropic key, a ChatGPT sign-in or OpenAI key; the vendor bills you) with the
+router in between. Your team's route decides; there is no question and no
+flag.
+
+| Where your key works | `blast run claude` / `blast run codex` |
+|---|---|
+| a team router whose route has an Own subscription step for the agent | starts on your own login; when that step's budget is used, the router hands over to the next step |
+| a team without a route (a model list) with Own Claude or Codex subscription switched on | starts on your own login |
+| the same, but the agent was never signed in on this machine | starts on the team's models, and says how to sign in |
+| a team router without that step | starts on the team's models, and says why |
+| an EU-only key or team router | starts on the router's EU models, and says why |
+| hostyourai.com | starts on its EU models: the platform does not pass a vendor login on (with a seat, see "Your own Claude login and your seat") |
+
+On your own subscription, `/model` lists your own Claude or OpenAI models first
+and the team's models (or its route) under them. A team model runs on the
+team's models; your own stays on your account.
+
+On your own login, blast only points the agent at the router and adds your
+router key as the `x-hyai-key` header, so the router knows who is calling
+without ever holding your vendor credential; the hint headers that carry the
+kind of work are switched on for you, and your own model settings stay
+untouched. For Codex, sign in once first (`codex login`).
+
+Other commands:
+
+```sh
+blast models          # models usable right now, with the router's prices
+blast doctor          # checks Node, key, router, models and the agent
+blast config get      # show settings
+blast capacity        # measured load and speed of your team's own GPU box
+blast help
+```
+
+## Your own router
+
+blast also works with a router of your own, for a team or a company (for
+example `https://acme.route.hostyourai.com`). Keys for such a router start with
+`hyr-`; keys for HostYourAI start with `hyai-rt-`. Tell blast where your router
+lives when you log in:
+
+```sh
+blast login --router https://acme.route.hostyourai.com
+```
+
+You can give the root of the router, its `/v1` address or the `/ui` page you
+use in the browser: blast turns each of them into the API address
+(`https://acme.route.hostyourai.com/v1`). The key is checked against that
+router and stored together with the address. A local router works too:
+`blast login -r http://127.0.0.1:4000`.
+
+Your key is on the My account page of your router, for example
+`https://acme.route.hostyourai.com/ui#/account`. Sign in there and create one,
+or copy the one your admin made for you (some teams let only admins create
+keys).
+
+A key is never sent to the other kind of router: when the key and the address
+do not belong together, `blast login` stops before any request and stores
+nothing. To go back to HostYourAI: `blast login --router https://hostyourai.com`.
+
+`blast doctor` shows which router you use and fails, with the fix, when the
+key and the router do not belong together. `HYAI_BASE_URL` in your shell wins
+over the stored address.
+
+### Set up your router from Claude Code
+
+A router of your own has an MCP server for its admin side (teams, models, keys,
+users). `blast mcp` prints the command that adds it to Claude Code and an
+`mcpServers` block for other MCP clients, with your router's address filled in:
+
+```sh
+blast mcp            # the key is a placeholder
+blast mcp --key      # with your stored key printed in; nothing is written to a file
+blast mcp --json     # only the mcpServers block
+```
+
+The tools can do what your key may do: an admin's key sets up everything, a
+team manager's key their own teams.
+
+### Load and speed of your own GPU box: `blast capacity`
+
+On a router of your own with a dedicated GPU box behind it, `blast capacity`
+prints the box's measured figures, so you (or a script, or an agent) can look
+before starting a heavy job:
+
+```
+$ blast capacity
+box        box:hostyourai:1234 (zai-org/GLM-5.3)
+now        20 running, 0 waiting, KV cache 61%
+last min   first token 1.1 s, 115 tokens/s per request
+quiet box  first token 1.0 s, 166 tokens/s per request
+ceiling    32 at once (7 days)
+new now    first token about 1.2 s, about 110 tokens/s
+```
+
+`now` is the engine's own gauges (SGLang or vLLM), read at most every 5
+seconds. `last min` and `quiet box` are medians of the router's own requests:
+the last minute, and the box with one request at a time. `ceiling` is the most
+requests at once at which first token and speed held over the last 7 days.
+`new now` is the median measured at the load a new request would make. A
+figure the router has not measured yet says `not measured yet`; nothing is
+estimated. Any key works: it sees the boxes its own models run on.
+
+The text carries figures only. The verdict (`room`, `busy`, `full`,
+`unknown`, `none`) stays in `--json` and in the exit code, for scripts. `full`:
+requests wait in the engine's queue. `busy`: the KV cache is 90% or more in
+use, the box carries its ceiling, or the last minute is past twice the quiet
+box. `room` otherwise. `unknown` (the engine could not be read) never counts as
+room. `--json` also carries `in_use_pct` and `room_for`.
+
+| Option | What it does |
+|---|---|
+| `--json` | the router's answer as JSON, for scripts and agents |
+| `--wait` | ask again every 5 seconds until the verdict is `room`, then exit 0 |
+| `--timeout <seconds>` | how long `--wait` waits at most (default 600) |
+| `--model <id>`, `--machine <id>` | only the boxes that serve this model, or this one box |
+
+| Code | Meaning |
+|---|---|
+| 0 | `room` |
+| 10 | `busy` |
+| 11 | `full` |
+| 12 | `unknown`: the engine could not be read, or no box matches `--model` or `--machine` (check the id) |
+| 13 | `none`: no own GPU box serves this key; shared models have no such figure |
+| 1 | an error: no key, a refused key, no answer from the router |
+| 2 | a wrong option |
+
+So a script can write `blast capacity --wait --timeout 900 && run-the-heavy-job`.
+After the timeout it exits with the code of the last verdict. A poll that fails
+in passing (no answer, a 502, 503 or 504) is asked again up to three times in a
+row. With `--json`, stdout carries JSON only. The same answer is the MCP tool
+`control_capacity` (`blast mcp`) and `GET /api/usage/capacity/now` on the router.
+
+## Shared context for your team
+
+On a team router whose team switched it on (Control: Teams, the team, Limits,
+Shared context), your team's coding agents know what the others are working
+on, and so do you, on the Board page of the router.
+
+Nothing is asked of the agent: no tool, no instruction, no setting. `blast run`
+opens a card that says who works in which repository and branch with which
+agent, shows you what your colleagues' agents are doing in the same
+repository before yours starts, and closes the card when the agent exits.
+The router reads the rest from the session's own requests (the first line
+you asked, the paths of the files the agent changed) and tells your agent
+about its colleagues in those same requests.
+
+On your own Claude or ChatGPT login the router passes requests on unchanged,
+so blast brings it to the agent itself. Claude Code gets two hooks for the
+session: each time you write to it, it is told what colleagues are doing,
+what ended in the repository lately and any note a colleague sent from the
+Board; and before it changes a file a colleague's agent is changing, that
+edit is held once, the agent tells you why and you decide. Say go ahead and
+the same edit goes through. Codex is told once, when it starts.
+
+blast sends where the session runs, never what it is about. The router keeps
+no answer and no file content, and removes anything shaped like a key or a
+password.
+
+    blast run claude --private     # this session stays off the board
+
+## Session notice and managed settings
+
+Two things a team or company arranges once, for everyone who works on its
+router.
+
+### Session notice
+
+A team or company can have blast show a short notice before the agent starts,
+for example where the session's data goes. An admin writes the company's
+notice in the router's Settings (Session notice); a team adds its own in
+Control: Teams, the team, Setup. When both are set, blast shows the company's
+notice above the team's.
+
+`blast`, `blast run claude`, `blast run codex`, `blast run opencode` and
+`blast run t3` print the notice before the tool starts. When the team ticked
+"ask to confirm", you press Enter once per session to start. Without a
+terminal (a script, CI) the notice goes to stderr and the tool starts by
+itself. blast keeps the last notice it saw, per router and key, so it still
+shows when the router is briefly out of reach.
+
+### Managed settings for Claude Code
+
+A company that manages Claude Code through its MDM (Jamf, Intune, Kandji)
+installs a managed settings file on each machine:
+
+| System | File |
+|---|---|
+| macOS | `/Library/Application Support/ClaudeCode/managed-settings.json` |
+| Linux | `/etc/claude-code/managed-settings.json` |
+| Windows | `C:\Program Files\ClaudeCode\managed-settings.json` |
+
+An organisation on Claude for Teams or Enterprise can also deliver managed
+settings from the claude.ai admin console (Organization settings, Claude
+Code, Managed settings). Claude Code keeps those in
+`~/.claude/remote-settings.json` and does not combine the two: when the
+console delivers settings, the file from the MDM is not read. That is how a
+fix in the file can stop working after a restart.
+
+Managed settings win over everything `blast run claude` sets for a session.
+`blast whoami` and `blast doctor` read them (they never write them) and name
+each setting that works against `blast run claude`:
+
+- `modelPicker.replaceBuiltInOptions` with a managed picker that leaves out
+  models of the router: the managed picker replaces the one blast passes, so
+  they are missing from `/model`. A managed picker that lists them all is
+  fine.
+- `availableModels` without the router's models, the usual reason `/model`
+  shows only Anthropic's models: Claude Code hides every model that is not on
+  the list and refuses it for `--model` and when a session is resumed
+  ("could not be restored, using sonnet instead"). With
+  `enforceAvailableModels` the Default row follows the list too.
+- `apiKeyHelper`: Claude Code takes its key from that script instead of your
+  router key.
+- `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_CUSTOM_HEADERS` or `ANTHROPIC_MODEL` under `env`: they override
+  what blast sets per launch.
+- `forceLoginMethod` set to `console`: Claude Code signs in with an API key
+  instead of your Claude subscription.
+- a fixed `model`: every session starts on it, whatever you pick with blast.
+
+When managed settings are there and nothing conflicts, both commands say so.
+
+`blast run claude` says in one line at the start when the managed settings
+keep models of the router out of `/model`. `blast doctor` then prints what has
+to be in the managed settings: the lists as they are now plus the models your
+key can use, as JSON, and where it has to go (the MDM's file, or the admin
+console when the settings come from there). For example:
+
+```json
+{
+  "availableModels": ["sonnet", "haiku", "opus", "zai-org/GLM-5.3", "hyai/auto"]
+}
+```
+
+blast never writes managed settings itself: an admin adds it. A full router
+model id on the list is enough (checked on Claude Code 2.1.332, 29 Nov 2026).
+
+## Settings
+
+`blast config` first shows what your router says about this key (account,
+team and role, route, key name), then every setting on this computer with its
+value and what it does. A `model` setting that does not start is marked with
+what starts instead. `blast whoami` shows only the router part.
+
+The settings:
+
+| Setting | What it does | Default |
+|---|---|---|
+| `model` | The model `blast code` starts on, for example `zai-org/GLM-5.3`, or `hyai/auto` to let the router pick per request | your seat's model, else the best warm model |
+| `small_model` | The model the agent uses for small jobs such as session titles | a fast model from the small model list |
+| `base_url` | The router address (endpoint) blast and the agent talk to. Your key is sent here | `https://hostyourai.com/api/v1` |
+| `agent` | The agent blast starts: `opencode`, `codex`, `claude`, `pi`, `hermes` or `t3` | `opencode` |
+| `telemetry` | What the agent did, reported to the router (see "Trust and security") | `on` |
+
+```sh
+blast config set base_url https://acme.route.hostyourai.com   # another router (endpoint)
+blast config unset base_url                                   # back to the default
+blast config get base_url                                     # one value, for scripts
+HYAI_BASE_URL=https://acme.route.hostyourai.com blast         # this session only
+```
+
+`base_url` takes the same address forms as `blast login --router`: the root of
+a router, its `/v1` address or its `/ui` page. It must be `https://` (plain
+`http://` only for localhost). After changing it, `blast doctor` checks that
+the router answers and accepts your key. `HYAI_BASE_URL` wins over the stored
+value. `blast help settings` has the full list.
+
+## Your own dedicated instance
+
+If your account runs a dedicated GPU instance, the router lists its model for
+your key and blast uses it, in every agent. It comes first: when you have your
+own box, blast starts on it and says so ("running on your own dedicated
+instance"). Your traffic then goes to hardware that serves only you, it is paid
+per hour and the tokens cost nothing on top. A model that only exists as
+dedicated is offered too, as long as it runs on your box. `blast config set
+model <id>` still wins when you want a shared model for a session, and `blast
+models` shows which rows are yours. blast never starts or stops an instance.
+
+## Closed models next to ours, on your own key
+
+In a blast session every request goes to the router, so the agent's own models
+(Claude in Claude Code, GPT in Codex) only work there when the router can serve
+them. It can, under your own contract: link your own Anthropic or OpenAI key to
+your HostYourAI account (Instances, own key). Those models then show up in
+`blast models` and in the `/model` picker of every agent, next to the open
+models, marked "your own provider key". The provider bills you for them, not
+HostYourAI. blast never picks such a model for you; the open models stay the
+default. Without a linked key they are left out, because choosing one would
+only give an error.
+
+## How the model is chosen
+
+Only models that the router reports as usable right now are ever offered to the
+agent: warm (`available: true`), billed per token, a chat model that can call
+tools. A model that is not warm is never selected, not as a default and not as
+a fallback, because a request to a cold model can make the platform start a
+rented GPU. A model running on your own dedicated instance, or on your Blast
+seat, counts as usable.
+
+The default model:
+
+1. Your own setting, if it is still usable: `blast config set model <id>`.
+2. Otherwise a model on your own dedicated instance, when you have one.
+3. Otherwise your Blast seat's model, when you have a seat.
+4. Otherwise the first usable model from the ordered preference list in
+   `src/preferences.js`.
+5. If none of those is warm, the first usable model in the router's list.
+
+The one line at startup tells you which of these applied. The small model that
+the agent uses for light tasks such as session titles is chosen the same way
+(`blast config set small_model <id>`), and falls back to the main model.
+
+**Autopilot** (`hyai/auto`) lets the router pick the model per request and bills
+the rate of the model it picked. It is listed in the agent's model picker, and
+it is never chosen for you. To make it your default:
+
+```sh
+blast config set model hyai/auto
+```
+
+## Your own agent configuration still counts
+
+The blast configuration is handed to OpenCode through `OPENCODE_CONFIG`.
+OpenCode merges it after your global config (`~/.config/opencode/opencode.json`)
+and before the `opencode.json` and `.opencode/` folder of your project, so your
+project keeps the last word: its instructions, agents, commands, MCP servers and
+permissions work as usual.
+
+Two defaults that blast sets, and that a project config can change:
+
+- `enabled_providers: ["hostyourai"]`. Without it the agent also lists models
+  from other services, and a session could run outside the router unnoticed.
+- `share: "disabled"`. Sharing a session uploads it to a third party.
+
+If `OPENCODE_CONFIG` was already set in your shell, blast replaces it for the
+session and says so.
+
+## Using an EU only key
+
+Tick "EU only" when you create the key. Nothing changes on your side: for such
+a key the router only lists models that have a sovereign EU source warm right
+now, and `blast models` and `blast code` follow that list. The list can be
+shorter than with a regular key.
+
+## Update
+
+```sh
+blast update            # install the newest version, if there is one
+blast update --check    # only say whether a newer version is out
+```
+
+In an install made by the Blast installer (`~/.blast`), `blast update` runs
+that installer again, from the place it came from. Before it runs anything it
+checks the script whole: it must be the Blast installer made for that same
+address, its SHA-256 must match the `install.sh.sha256` published next to it,
+and it must name the version it installs. The installer then checks the
+package against its own `.sha256`, as on the first install. A redirect is never
+followed. When any check fails, nothing runs.
+
+In an install made by hand with npm, `blast update` reads
+https://hostyourai.com/cli/latest.json (also when you use a router of your
+own), downloads the tarball named there from the same host, checks its SHA-256
+and installs it with `npm install -g`. It never uses sudo. When npm cannot
+write its global folder it stops and prints the command to run by hand.
+
+`blast --version` shows what you have. When a newer version is out, blast says
+so at the start of a session on a terminal, with the command to update, and
+`blast doctor` says it too. For that note blast reads
+https://hostyourai.com/cli/latest.json once a day, without your key, and
+remembers the answer in `~/.cache/hyai/latest-version.json`. What changed per
+version: [CHANGELOG.md](CHANGELOG.md).
+
+## Trust and security
+
+### Where the key lives
+
+In order of precedence:
+
+1. `HYAI_API_KEY` in the environment. It always wins and is never stored.
+2. On macOS: the login keychain (service `com.hostyourai.code`), written and
+   read with the system `security` command.
+3. Elsewhere, or when the keychain is not available:
+   `~/.config/hyai/auth.json`, file mode 0600 in a directory with mode 0700.
+   `XDG_CONFIG_HOME` is respected. Set `HYAI_KEYSTORE=file` to force this.
+
+Settings and the key are two files, the way Claude Code, Codex and Pi keep
+them apart:
+
+| File | Holds | Fits in |
+|---|---|---|
+| `~/.config/hyai/config.json` | settings (`blast config`): router address, model, agent, telemetry | dotfiles, a workspace template |
+| `~/.config/hyai/auth.json` | the router key, as `{"api_key": "..."}`, nothing else | a secret store |
+
+So a workspace (Coder, a dev container) can ship `config.json` with the
+team's router address and mount `auth.json` from its secrets, or set
+`HYAI_API_KEY` and have no key file at all. A `config.json` that is a link
+(dotfiles) stays a link: blast writes the file behind it. An `auth.json` that
+is a link (a secret store) is only read: blast will not write a key through a
+link or empty the file behind it, so `blast login` and `blast logout` refuse
+and say so. `blast logout` removes the key from the keychain and from both
+files.
+
+The key is never printed, never written into your project and never written
+into the agent's configuration. The generated configuration lives in
+`~/.cache/hyai/opencode/opencode.json` and only holds the reference
+`{env:HYAI_API_KEY}`. The key itself reaches the agent through the environment
+of the child process.
+
+During a session the agent only talks to the router. OpenCode's own update
+check, model catalogue and language server downloads are turned off by blast
+(`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`,
+`OPENCODE_DISABLE_LSP_DOWNLOAD`). Set one of them to `0` in your shell to turn
+it back on. What the agent does on your behalf (shell commands, MCP servers you
+add) is of course yours.
+
+One thing to know: `opencode debug config` prints the resolved configuration,
+with the key filled in. Do not paste that output into an issue or a chat.
+
+### What blast sends (telemetry)
+
+Every agent blast starts reports what it did to the router it talks to, with
+the same key: sessions, turns, tools, permission decisions, tokens, timings and
+errors as OpenTelemetry, never the prompts, answers or file contents. The
+router keeps it next to its own request log, so one dashboard covers Claude
+Code, Codex and OpenCode alike. On by default, on your own login too. Turn it
+off with:
+
+```sh
+blast config set telemetry off     # or HYAI_TELEMETRY=off for one session
+```
+
+What the telemetry may carry of the conversation itself is a separate setting,
+`telemetry_content` (off by default: prompts, tools or full), and the router
+drops content anyway until your organisation has agreed otherwise. `org` and
+`environment` name your organisation and the environment; `telemetry_url`
+points at a collector of your own instead of the router (https, or http on
+localhost; the router key is not sent there, so the collector needs its own
+access rules). Codex is configured through its `[otel]` section on the command
+line (nothing written to `~/.codex`), OpenCode through its own OpenTelemetry
+switch in the config blast writes, Claude Code through its `OTEL_*` variables.
+
+The version note and `blast update` read https://hostyourai.com/cli/ without
+your key.
+
+### Updates are checked against checksums
+
+Every download on the way to a running blast is checked against a SHA-256
+before it is used: the Node the installer brings (pinned in the script), the
+blast package (its `.sha256` next to it), and on `blast update` the installer
+script itself (its `install.sh.sha256`) or, for an npm install, the tarball
+(the SHA-256 in `latest.json`). See "Update" for the steps.
+
+### Licence and notices
+
+blast is made by HostYourAI B.V., Groningen, the Netherlands, and published
+under the MIT licence (`LICENSE`).
+
+blast contains no coding agent. Claude Code, Codex, OpenCode, Pi, Hermes Agent
+and T3 Code are independent projects that you install yourself; they are not
+made by, endorsed by or affiliated with HostYourAI. Their licences, the note on
+Node.js (which the installer downloads from nodejs.org) and the note on the
+small part of OpenCode's home screen that blast adapts are in
+`THIRD_PARTY_NOTICES.md`.
+
+### Reporting a security issue
+
+Please do not open a public issue for a security problem. `SECURITY.md` says
+where to send it.
+
+## Troubleshooting
+
+Start with `blast doctor`. It prints a pass or FAIL line per check and exits
+non-zero when something fails.
+
+- **"No router key found"**: run `blast login`, or set `HYAI_API_KEY`.
+- **"The router did not accept this key"**: the key was revoked or rotated, or
+  `HYAI_API_KEY` in your shell holds an old one. It wins over the stored key.
+  A `hyr-` key only works on your own router and a `hyai-rt-` key only on
+  HostYourAI; see "Your own router".
+- **"No model is usable right now"**: nothing in your key's list is warm at this
+  moment (more likely with an EU only key or a key with a model list). blast
+  does not fall back to a cold model. Check `blast models` and try again later.
+- **"your setting ... is not usable right now"**: your preferred model went
+  cold. blast picked another one for this session and kept your setting.
+- **The agent shows 0.00 as cost**: blast does not copy prices into the agent,
+  because it would then calculate spend on its own. What you were charged is on
+  your HostYourAI dashboard.
+- **A model from your project's `opencode.json` is "not found"**: the project
+  names a model that is not usable right now. Only usable models are declared.
+- **macOS asks for keychain access**: that is the `security` command reading
+  the entry blast created. Choose "Always Allow", or use `HYAI_KEYSTORE=file`.
+- **The agent binary is somewhere unusual**: set `HYAI_AGENT_BIN` to its path.
+
+Set `HYAI_DEBUG=1` for a stack trace on errors. Questions: the address is at
+the end of `blast help`.
+
+## Development
+
+```sh
+npm test
+```
+
+The tests use `node:test`, a temporary home directory and a small local mock
+router. They need no network and no key. There are no runtime dependencies.
+`npm run test:monorepo` runs the tests of the install scripts, which live in
+HostYourAI's own repository next to this package and are not part of it.
+
+From a checkout: `npm install -g .` in this folder.
+
+Layout: `bin/blast.js` and `bin/hyai.js` (the two names, one program),
+`src/cli.js` (dispatch), `src/commands/`, `src/models.js` (filtering and
+choice, pure), `src/preferences.js` (the ordered model lists),
+`src/keystore.js`, `src/settings.js`, `src/router.js`, `src/routers.js` (router
+addresses and key prefixes, pure), `src/blast.js` (Blast seats),
+`src/adapters/` (one module per agent).

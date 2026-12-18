@@ -1,0 +1,36 @@
+{
+  "name": "@hostyourai/code",
+  "version": "0.32.0",
+  "description": "blast: run your own coding agent (Claude Code, Codex, OpenCode, Pi, Hermes Agent, T3 Code, Antigravity CLI) on open models hosted in Europe, through HostYourAI. Also runs as hyai.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "HostYourAI B.V. <info@hostyourai.com>",
+  "homepage": "https://hostyourai.com/blast",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hostyourai/blast.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hostyourai/blast/issues"
+  },
+  "bin": {
+    "hyai": "bin/hyai.js",
+    "blast": "bin/blast.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/launch-mode.test.js test/models.test.js test/opencode-config.test.js test/keystore.test.js test/commands.test.js test/update.test.js test/routers.test.js test/router-key.test.js test/telemetry.test.js test/seat-model.test.js test/last.test.js test/voice.test.js test/launch-token.test.js test/t3.test.js test/pi.test.js test/voice-bridge.test.js test/codex-voice-relay.test.js test/account.test.js test/managed-settings.test.js test/session-notice.test.js test/test-list.test.js test/terminal-text.test.js test/claude-picker.test.js test/board.test.js test/capacity.test.js test/resume-hint.test.js test/hermes.test.js test/mcp-gateway.test.js test/blast.test.js test/blast-cli.test.js test/lane-relay.test.js test/agy.test.js test/blast-logo.test.js test/blast-screens.test.js",
+    "test:monorepo": "node --test test/install-script.test.js test/blast-install-script.test.js"
+  }
+}

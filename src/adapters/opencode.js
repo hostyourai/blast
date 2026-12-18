@@ -1,0 +1,295 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { homeDir, ownDir } from '../paths.js';
+import { AUTOPILOT_ID } from '../preferences.js';
+import { autopilotLabel, routerOf } from '../models.js';
+import { otlpEnv, telemetryNotes } from '../telemetry.js';
+import { SESSION_ENV, SESSION_HEADER } from '../blast.js';
+
+// Adapter for OpenCode (https://github.com/anomalyco/opencode, MIT).
+//
+// What this relies on, checked against OpenCode 1.18.31 and 2.0.20 and its documentation:
+//   - a custom provider is declared under `provider.<id>` with
+//     `npm: "@ai-sdk/openai-compatible"`, `options.baseURL` and a `models` map
+//   - `{env:NAME}` in a config value is replaced by that environment variable
+//   - OPENCODE_CONFIG names an extra config file that is merged AFTER the
+//     user's global config and BEFORE the project's own opencode.json, so a
+//     project keeps the last word
+//   - `model` and `small_model` take the form `<provider>/<model id>`
+//
+// The router key is never written into the config. The config only holds the
+// reference {env:HYAI_API_KEY}; the key itself travels in the child's environment.
+
+export const PROVIDER_ID = 'hostyourai';
+export const KEY_ENV = 'HYAI_API_KEY';
+
+/**
+ * OpenCode contacts its own hosts for an update check, its model catalogue and
+ * language server downloads. Measured on 20 Sep 2026: next to the router it
+ * reached one third party address. hyai turns that off, so a session only
+ * talks to the router. A value the user set in the shell wins.
+ */
+export const QUIET_BY_DEFAULT = {
+  OPENCODE_DISABLE_AUTOUPDATE: '1',
+  OPENCODE_DISABLE_MODELS_FETCH: '1',
+  OPENCODE_DISABLE_LSP_DOWNLOAD: '1',
+};
+
+const BIN_NAME = process.platform === 'win32' ? 'opencode.cmd' : 'opencode';
+
+// OpenCode sends limit.output as max_tokens. The router reports the highest
+// max_tokens a warm source accepts (max_output_tokens, measured); without it
+// the budget stays at 32K. A quarter of the served context bounds it, because
+// OpenCode compacts the conversation at context minus output. A thinking model
+// needs the room: Kimi K3 thinks about 5,000 tokens before it writes a file.
+const OUTPUT_DEFAULT = 32768;
+
+export const id = 'opencode';
+export const displayName = 'OpenCode';
+
+/** Takes the team's MCP servers (mcp-servers.js) for one session: `mcp` in hyai's own config file. */
+export const mcpGateway = true;
+
+/** The version hyai code was last tested against end to end on the real router. */
+export const testedVersion = '1.18.31';
+
+// --allow-scripts: from npm 12 a package's install script only runs when allowed, and without
+// its own OpenCode does not start (measured on npm 12.2.3, 29 Nov 2026). An npm from
+// before the flag ignores it: npm 10 silently, 11.0 to 11.15 with a warning.
+// The installer comes first: it needs no Node or npm and gives hyai its own OpenCode.
+export const installHint = [
+  'OpenCode is not installed. Install it with one of:',
+  '  curl -fsSL https://hostyourai.com/cli/install.sh | sh     (hyai\'s own OpenCode, no npm needed)',
+  `  npm install -g --allow-scripts=opencode-ai opencode-ai@${testedVersion}`,
+  '  curl -fsSL https://opencode.ai/install | bash',
+  'Then run the command again. To use a binary in another place, set HYAI_AGENT_BIN to its path.',
+].join('\n');
+
+/**
+ * hyai's own OpenCode: the official release program that the one-line installer puts in place
+ * when no OpenCode on the machine starts. Not on PATH; only hyai uses it.
+ */
+export function bundledBinary(env = process.env) {
+  return path.join(ownDir(env), 'opencode', BIN_NAME);
+}
+
+/**
+ * Path of the agent binary, or null. HYAI_AGENT_BIN wins, then PATH, then OpenCode's own
+ * installer folder, then hyai's own OpenCode: one the user has always comes first.
+ */
+export function findBinary(env = process.env) {
+  if (env.HYAI_AGENT_BIN) return isExecutable(env.HYAI_AGENT_BIN) ? env.HYAI_AGENT_BIN : null;
+  const candidates = (env.PATH || '').split(path.delimiter).filter(Boolean).map((dir) => path.join(dir, BIN_NAME));
+  candidates.push(path.join(homeDir(env), '.opencode', 'bin', BIN_NAME), bundledBinary(env));
+  return candidates.find(isExecutable) || null;
+}
+
+/** Version string of the binary, or null when it does not answer. */
+export function version(bin) {
+  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  if (res.status !== 0 || !res.stdout) return null;
+  // The first x.y.z anywhere in the output: a channel name or a banner around it must not hide
+  // the version (without it OpenCode 2 would start without its own server).
+  const m = res.stdout.match(/(\d+\.\d+\.\d+)/);
+  return m ? m[1] : null;
+}
+
+/** The agent's name for a router model id. */
+export function modelRef(modelId) {
+  return `${PROVIDER_ID}/${modelId}`;
+}
+
+/**
+ * Builds the OpenCode config object.
+ *   baseUrl     router base URL
+ *   models      rows that are usable right now (already filtered)
+ *   autopilot   the hyai/auto row, or null
+ *   model       chosen main model id
+ *   smallModel  chosen small model id
+ */
+export function buildConfig({ baseUrl, models, autopilot = null, kind = null, model, smallModel, telemetry = null, mcp = null }) {
+  const entries = {};
+  // On a team router every model takes an image: for a model that cannot see, the router has
+  // it described by a vision model the team may use. Without the flag OpenCode strips the
+  // image before it ever reaches the router (seen 15 Nov 2026).
+  const routerSeesFor = kind === 'own';
+  for (const row of models) entries[row.id] = modelEntry(row, routerSeesFor);
+  if (autopilot) {
+    // OpenCode strips an image from the request unless the model says it can
+    // see one. Autopilot can: a request with an image only lands on a model
+    // that sees images (RequestModality on the router).
+    entries[AUTOPILOT_ID] = {
+      name: routerOf([autopilot]) ? autopilotLabel(autopilot) : `${autopilotLabel(autopilot)} (the router picks the model per request)`,
+      tool_call: true,
+      attachment: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    };
+    // The window a request to Autopilot can get, as the router states it on the row.
+    // Without it OpenCode sized the session by a default and compacted early or late.
+    const limit = modelEntry(autopilot).limit;
+    if (limit) entries[AUTOPILOT_ID].limit = limit;
+  }
+
+  const config = {
+    $schema: 'https://opencode.ai/config.json',
+    model: modelRef(model),
+    small_model: modelRef(smallModel),
+    // Only this provider is loaded, so a session cannot quietly run on a model
+    // outside the router. A project's own opencode.json can widen this.
+    enabled_providers: [PROVIDER_ID],
+    // Shared sessions are uploaded to a third party. Off unless the project turns it on.
+    share: 'disabled',
+    // What the agent did, to the router it talks to: OpenCode's OTel SDK reads
+    // the standard OTEL_* variables that prepareLaunch sets (telemetry.js).
+    ...(telemetry && telemetry.on ? { experimental: { openTelemetry: true } } : {}),
+    provider: {
+      [PROVIDER_ID]: {
+        npm: '@ai-sdk/openai-compatible',
+        // The picker groups models under this name: the router a key follows, else whose router it is.
+        // On a route the one model already carries the router's name, and OpenCode shows
+        // "<model> <provider>" under the prompt: "Acme Router", not "Acme Acme".
+        name: routerOf([autopilot]) ? 'Router' : autopilot && autopilot.router && autopilot.router.name ? autopilot.router.name : kind === 'own' ? 'Your router' : 'HostYourAI',
+        options: {
+          baseURL: baseUrl,
+          apiKey: `{env:${KEY_ENV}}`,
+          // A launch on a Blast seat names its coding session on every model request (blast.js).
+          // By reference, like the key: this file is one per user, the name is one per launch.
+          ...(telemetry && telemetry.session ? { headers: { [SESSION_HEADER]: `{env:${SESSION_ENV}}` } } : {}),
+        },
+        models: entries,
+      },
+    },
+  };
+  // The team's MCP servers: one remote server, its key read from the environment
+  // like the provider's, so the file holds no key (checked on OpenCode 1.18.31: `opencode mcp
+  // list` with this file connects to it).
+  if (mcp && mcp.url) config.mcp = { hyai: { type: 'remote', url: mcp.url, enabled: true, headers: { Authorization: `Bearer {env:${KEY_ENV}}` } } };
+  return config;
+}
+
+/** The session's name for the child's environment, which the config above refers to; empty without one. */
+export function sessionEnv(telemetry) {
+  return telemetry && telemetry.session ? { [SESSION_ENV]: String(telemetry.session) } : {};
+}
+
+function modelEntry(row, routerSeesFor = false) {
+  const entry = { name: pickerName(row), tool_call: true };
+  if (routerSeesFor || seesImages(row)) {
+    entry.attachment = true;
+    entry.modalities = { input: ['text', 'image'], output: ['text'] };
+  }
+  const context = positiveInt(row.served_context_length) || positiveInt(row.context_length);
+  if (context) {
+    const ceiling = positiveInt(row.max_output_tokens) || OUTPUT_DEFAULT;
+    entry.limit = { context, output: Math.max(1024, Math.min(ceiling, Math.floor(context / 4))) };
+  }
+  return entry;
+}
+
+/** The name in the model picker, with the measured writing speed when known. */
+function pickerName(row) {
+  const name = row.display_name || row.id;
+  const speed = positiveInt(row.output_tokens_per_second);
+  return speed ? `${name} · ${speed} tok/s` : name;
+}
+
+/** Only an affirmative catalog modality ("text+image->text") counts. */
+function seesImages(row) {
+  if (row.supports_images === true) return true;
+  if (typeof row.modality !== 'string') return false;
+  const [input] = row.modality.split('->');
+  return /image/i.test(input || '');
+}
+
+function positiveInt(value) {
+  return Number.isInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * Writes the config into the per-user cache and returns how to start the agent.
+ * Nothing is written into the current project.
+ */
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, versionOf = version, telemetry = null }) {
+  const dir = path.join(cacheDir, 'opencode');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const file = path.join(dir, 'opencode.json');
+  fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+
+  // The HostYourAI look (logo and theme), unless the user points OpenCode at a tui config of their own.
+  const tui = env.OPENCODE_TUI_CONFIG ? null : path.join(dir, 'tui.json');
+  if (tui) {
+    // OpenCode (1.19.6) silently skips a TUI plugin on a path under node_modules, which is where an
+    // installed hyai lives: hand it a copy next to the config. Timestamps kept, so OpenCode sees the
+    // same plugin on every start.
+    const brand = path.join(dir, 'brand');
+    fs.cpSync(BRAND_DIR, brand, { recursive: true, preserveTimestamps: true });
+    fs.writeFileSync(tui, `${JSON.stringify(tuiConfig(env, brand), null, 2)}\n`, { mode: 0o600 });
+  }
+
+  const notes = [];
+  if (env.OPENCODE_CONFIG && env.OPENCODE_CONFIG !== file) {
+    notes.push(`OPENCODE_CONFIG was set to ${env.OPENCODE_CONFIG}. For this session it points at the hyai config instead.`);
+  }
+  for (const note of telemetryNotes(telemetry)) notes.push(note);
+  return {
+    command: bin,
+    args: withOwnServer(args, versionOf(bin)),
+    env: { ...QUIET_BY_DEFAULT, ...env, [KEY_ENV]: key, OPENCODE_CONFIG: file, ...(tui ? { OPENCODE_TUI_CONFIG: tui } : {}), ...otlpEnv(telemetry, { key, agent: id }), ...sessionEnv(telemetry) },
+    configFile: file,
+    notes,
+  };
+}
+
+const BRAND_DIR = fileURLToPath(new URL('./opencode-brand', import.meta.url));
+
+/**
+ * OpenCode's TUI settings for a hyai session: our logo (a TUI plugin, the copy of opencode-brand/ in `brand`) and our theme.
+ * OpenCode merges this file after the user's global tui.json and a theme set there beats the one a
+ * user picks with /themes, so the theme is only set when the user's global tui.json sets none.
+ */
+function tuiConfig(env, brand) {
+  const base = path.join(env.XDG_CONFIG_HOME || path.join(homeDir(env), '.config'), 'opencode');
+  // shortcut: a "theme" key anywhere in the file counts, comments included; parse JSONC if that misfires.
+  const own = ['tui.json', 'tui.jsonc'].some((name) => {
+    try { return /"theme"\s*:/.test(fs.readFileSync(path.join(base, name), 'utf8')); } catch { return false; }
+  });
+  return {
+    $schema: 'https://opencode.ai/tui.json',
+    ...(own ? {} : { theme: 'hostyourai' }),
+    plugin: [pathToFileURL(brand).href],
+  };
+}
+
+/**
+ * OpenCode 2 runs every window on one shared background service that read its
+ * config when it started. A service already running from an earlier plain
+ * `opencode` never sees OPENCODE_CONFIG, so the router's models were missing
+ * from the picker (seen 8 Oct 2026, OpenCode 2.0.25). `--standalone` gives
+ * this session its own server, started with our environment. OpenCode 1 does
+ * not know the flag. A user who names a server or standalone keeps the choice.
+ */
+// OpenCode 2 subcommands that take --standalone (checked against 2.0.25); the others (serve,
+// service, upgrade, plugin, debug, acp, pair...) reject an unknown flag.
+const STANDALONE_COMMANDS = new Set(['run', 'models', 'stats', 'mini', 'session', 'auth', 'mcp', 'reload', 'api']);
+
+export function withOwnServer(args, agentVersion) {
+  const major = parseInt(String(agentVersion || '').replace(/^v/, ''), 10);
+  if (!(major >= 2)) return [...args];
+  if (args.some((a) => a === '--standalone' || a === '--server' || a.startsWith('--server='))) return [...args];
+  const first = args.find((a) => !a.startsWith('-'));
+  const isDirectory = first !== undefined && (first.includes('/') || first === '.' || first === '..');
+  if (first !== undefined && !isDirectory && !STANDALONE_COMMANDS.has(first)) return [...args];
+  const end = args.indexOf('--');
+  return end === -1 ? [...args, '--standalone'] : [...args.slice(0, end), '--standalone', ...args.slice(end)];
+}
+
+function isExecutable(file) {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}

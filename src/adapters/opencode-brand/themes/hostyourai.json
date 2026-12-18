@@ -1,0 +1,234 @@
+{
+  "$schema": "https://opencode.ai/theme.json",
+  "defs": {
+    "ink": "#15110C",
+    "inkPanel": "#27231E",
+    "inkRaised": "#302C27",
+    "inkLine": "#3D3832",
+    "onInk": "#F8F4EC",
+    "inkMute": "#A39A8C",
+    "paper": "#F8F4EC",
+    "band": "#F1EBE0",
+    "raised": "#EBE4D8",
+    "line": "#E2D9CA",
+    "inkText": "#15110C",
+    "muted": "#6B6156",
+    "accent": "#4F46E5",
+    "accentDark": "#6366F1",
+    "periwinkle": "#A5B4FC",
+    "ok": "#2F7A4A",
+    "okDark": "#5FB07E",
+    "sand": "#E0B482",
+    "sandLight": "#8A5A1A",
+    "blue": "#93B8E6",
+    "blueLight": "#2F5597",
+    "err": "#E5806B",
+    "errLight": "#B3412B",
+    "addBg": "#1E2E22",
+    "delBg": "#352019",
+    "addBgLight": "#E3EEDF",
+    "delBgLight": "#F4E1DA"
+  },
+  "theme": {
+    "primary": {
+      "dark": "accentDark",
+      "light": "accent"
+    },
+    "secondary": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "accent": {
+      "dark": "accentDark",
+      "light": "accent"
+    },
+    "error": {
+      "dark": "err",
+      "light": "errLight"
+    },
+    "warning": {
+      "dark": "sand",
+      "light": "sandLight"
+    },
+    "success": {
+      "dark": "okDark",
+      "light": "ok"
+    },
+    "info": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "text": {
+      "dark": "onInk",
+      "light": "inkText"
+    },
+    "textMuted": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "background": {
+      "dark": "ink",
+      "light": "paper"
+    },
+    "backgroundPanel": {
+      "dark": "inkPanel",
+      "light": "band"
+    },
+    "backgroundElement": {
+      "dark": "inkRaised",
+      "light": "raised"
+    },
+    "border": {
+      "dark": "inkLine",
+      "light": "line"
+    },
+    "borderActive": {
+      "dark": "accentDark",
+      "light": "accent"
+    },
+    "borderSubtle": {
+      "dark": "inkPanel",
+      "light": "band"
+    },
+    "diffAdded": {
+      "dark": "okDark",
+      "light": "ok"
+    },
+    "diffRemoved": {
+      "dark": "err",
+      "light": "errLight"
+    },
+    "diffContext": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "diffHunkHeader": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "diffHighlightAdded": {
+      "dark": "okDark",
+      "light": "ok"
+    },
+    "diffHighlightRemoved": {
+      "dark": "err",
+      "light": "errLight"
+    },
+    "diffAddedBg": {
+      "dark": "addBg",
+      "light": "addBgLight"
+    },
+    "diffRemovedBg": {
+      "dark": "delBg",
+      "light": "delBgLight"
+    },
+    "diffContextBg": {
+      "dark": "inkPanel",
+      "light": "band"
+    },
+    "diffLineNumber": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "diffAddedLineNumberBg": {
+      "dark": "addBg",
+      "light": "addBgLight"
+    },
+    "diffRemovedLineNumberBg": {
+      "dark": "delBg",
+      "light": "delBgLight"
+    },
+    "markdownText": {
+      "dark": "onInk",
+      "light": "inkText"
+    },
+    "markdownHeading": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "markdownLink": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "markdownLinkText": {
+      "dark": "accentDark",
+      "light": "accent"
+    },
+    "markdownCode": {
+      "dark": "sand",
+      "light": "sandLight"
+    },
+    "markdownBlockQuote": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "markdownEmph": {
+      "dark": "onInk",
+      "light": "inkText"
+    },
+    "markdownStrong": {
+      "dark": "onInk",
+      "light": "inkText"
+    },
+    "markdownHorizontalRule": {
+      "dark": "inkLine",
+      "light": "line"
+    },
+    "markdownListItem": {
+      "dark": "accentDark",
+      "light": "accent"
+    },
+    "markdownListEnumeration": {
+      "dark": "accentDark",
+      "light": "accent"
+    },
+    "markdownImage": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "markdownImageText": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "markdownCodeBlock": {
+      "dark": "onInk",
+      "light": "inkText"
+    },
+    "syntaxComment": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "syntaxKeyword": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "syntaxFunction": {
+      "dark": "blue",
+      "light": "blueLight"
+    },
+    "syntaxVariable": {
+      "dark": "onInk",
+      "light": "inkText"
+    },
+    "syntaxString": {
+      "dark": "sand",
+      "light": "sandLight"
+    },
+    "syntaxNumber": {
+      "dark": "periwinkle",
+      "light": "accent"
+    },
+    "syntaxType": {
+      "dark": "blue",
+      "light": "blueLight"
+    },
+    "syntaxOperator": {
+      "dark": "inkMute",
+      "light": "muted"
+    },
+    "syntaxPunctuation": {
+      "dark": "inkMute",
+      "light": "muted"
+    }
+  }
+}

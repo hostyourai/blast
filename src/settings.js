@@ -1,0 +1,241 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { configDir, configFile } from './paths.js';
+import { UserError } from './errors.js';
+import { normaliseRouterUrl } from './routers.js';
+import { collectorUrlProblem } from './telemetry.js';
+
+export const DEFAULT_BASE_URL = 'https://hostyourai.com/api/v1';
+export const DEFAULT_AGENT = 'opencode';
+
+// The keys a user may read and write with `hyai config`. The stored router key
+// is deliberately not one of them: it never travels through this path.
+//
+// Telemetry is on for every agent hyai starts; the telemetry_* keys are how an
+// organisation shapes it for a fleet (a settings file beats asking 300
+// engineers to remember anything). telemetry_content is deliberately a
+// separate key and defaults to off, so reporting never carries prompts by
+// accident. The seat_* names of 0.10 and 0.11 are still read as aliases.
+export const SETTING_KEYS = [
+  'model',
+  'small_model',
+  'base_url',
+  'agent',
+  'telemetry',
+  'telemetry_content',
+  'org',
+  'environment',
+  'telemetry_url',
+];
+
+/** Old names (0.10, 0.11) and what they mean now; read, never written. */
+export const SETTING_ALIASES = {
+  seat: 'telemetry',
+  seat_content: 'telemetry_content',
+  seat_org: 'org',
+  seat_environment: 'environment',
+  seat_telemetry_url: 'telemetry_url',
+};
+
+// What each setting does, shown by `hyai config` and `hyai help`.
+export const SETTING_HELP = {
+  model: [
+    'The model hyai code starts on, for example zai-org/GLM-5.3, or hyai/auto',
+    'to let the router pick per request. Not set: the best warm model.',
+    'The models you can use: hyai models',
+  ],
+  small_model: [
+    'The model the agent uses for small jobs such as session titles.',
+    'Not set: a fast model from the small model list.',
+  ],
+  base_url: [
+    'The router address (endpoint) hyai and the agent talk to; your key is',
+    `sent here. Default ${DEFAULT_BASE_URL}. For a router of your own`,
+    'give its address; its root or /ui page works too. HYAI_BASE_URL wins.',
+  ],
+  agent: [
+    'The agent hyai starts: opencode (default), codex, claude, pi, hermes, agy or t3 (T3 Code).',
+    'You install the agent yourself.',
+  ],
+  telemetry: [
+    'Every agent hyai starts reports what it did (sessions, tools, tokens,',
+    'no prompts) to the router it talks to, with the same key, so it all ends',
+    'up in one export the router normalises. Default on; off switches it off.',
+  ],
+  telemetry_content: [
+    'What the telemetry carries of the conversation itself: off (default),',
+    'prompts, tools or full. Deliberately separate from telemetry: reporting',
+    'never carries prompts unless this says so, and the router drops them.',
+  ],
+  org: [
+    'The organisation these sessions belong to. The agent cannot know it, so',
+    'it is added here and travels as an attribute and a request header.',
+  ],
+  environment: [
+    'Which environment this runs in, for example laptop or ci. Not set:',
+    'absent from the export.',
+  ],
+  telemetry_url: [
+    'Where the telemetry goes, if not the router at base_url. Only for a',
+    'collector of your own, over https; your router key is not sent there.',
+    'The signal path (/v1/traces) is added for you.',
+  ],
+};
+
+const DEFAULTS = {
+  model: null,
+  small_model: null,
+  base_url: DEFAULT_BASE_URL,
+  agent: DEFAULT_AGENT,
+  telemetry: 'on',
+  telemetry_content: 'off',
+  org: null,
+  environment: null,
+  telemetry_url: null,
+};
+
+/** Reads a whole per-user file (the settings unless another is named). A missing file is an empty object. */
+export function readFile(env = process.env, file = configFile(env)) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return {};
+    throw new UserError(`Cannot read ${file}: ${err.message}`);
+  }
+  try {
+    const data = JSON.parse(text);
+    return data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  } catch {
+    throw new UserError(`${file} is not valid JSON. Fix it or remove it and run "hyai login" again.`);
+  }
+}
+
+/**
+ * Writes a whole per-user file (the settings unless another is named): directory 0700, file
+ * 0600, through a temporary file that is newly made (never one somebody put there) and renamed.
+ * A config.json that is a link (dotfiles) stays a link: the file behind it is written.
+ */
+export function writeFile(data, env = process.env, file = configFile(env)) {
+  const dir = configDir(env);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(dir, 0o700);
+  const target = linkTarget(file);
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
+  try {
+    try {
+      fs.writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`);
+      fs.fchmodSync(fd, 0o600);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+/** The file a link points at, or the path itself when it is no link. */
+function linkTarget(file) {
+  try {
+    if (!fs.lstatSync(file).isSymbolicLink()) return file;
+  } catch {
+    return file;
+  }
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    // a link to a file that is not there yet
+    return path.resolve(path.dirname(file), fs.readlinkSync(file));
+  }
+}
+
+/** The current name of a setting: an old name (0.10, 0.11) maps to its new one. */
+export function resolveSettingKey(key) {
+  return SETTING_ALIASES[key] || key;
+}
+
+export function assertSettingKey(key) {
+  if (!SETTING_KEYS.includes(resolveSettingKey(key))) {
+    throw new UserError(`Unknown setting "${key}". Settings are: ${SETTING_KEYS.join(', ')}.`);
+  }
+}
+
+/** Effective settings: stored values over defaults, HYAI_BASE_URL over both. */
+export function loadSettings(env = process.env) {
+  const stored = readFile(env);
+  const settings = { ...DEFAULTS };
+  // A file written by 0.10 or 0.11 still has the seat_* names; they count
+  // unless the new name is set next to them.
+  for (const [old, now] of Object.entries(SETTING_ALIASES)) {
+    if (typeof stored[old] === 'string' && stored[old] !== '' && !(typeof stored[now] === 'string' && stored[now] !== '')) settings[now] = stored[old];
+  }
+  for (const key of SETTING_KEYS) {
+    if (typeof stored[key] === 'string' && stored[key] !== '') settings[key] = stored[key];
+  }
+  if (env.HYAI_BASE_URL) {
+    // The same address forms as hyai login --router: the root or /ui of a router works too.
+    try {
+      settings.base_url = normaliseRouterUrl(env.HYAI_BASE_URL);
+    } catch {
+      settings.base_url = env.HYAI_BASE_URL;
+    }
+  }
+  settings.base_url = normaliseBaseUrl(settings.base_url);
+  return settings;
+}
+
+export function getSetting(key, env = process.env) {
+  assertSettingKey(key);
+  return loadSettings(env)[resolveSettingKey(key)];
+}
+
+export function setSetting(key, value, env = process.env) {
+  assertSettingKey(key);
+  key = resolveSettingKey(key);
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new UserError(`Give a value: hyai config set ${key} <value>`);
+  }
+  let clean = value.trim();
+  // The same address forms as hyai login --router: the root or /ui of a router works too.
+  if (key === 'base_url') clean = normaliseRouterUrl(clean);
+  if (key === 'telemetry_url') {
+    const problem = collectorUrlProblem(clean);
+    if (problem) throw new UserError(`${problem}.`);
+  }
+  const data = readFile(env);
+  data[key] = clean;
+  writeFile(data, env);
+  return clean;
+}
+
+export function unsetSetting(key, env = process.env) {
+  assertSettingKey(key);
+  key = resolveSettingKey(key);
+  const data = readFile(env);
+  // Unsetting the new name also clears the old one, or the alias would come back.
+  for (const [old, now] of Object.entries(SETTING_ALIASES)) if (now === key) delete data[old];
+  delete data[key];
+  writeFile(data, env);
+}
+
+/**
+ * The router key is sent to this address, so it has to be a real URL, and
+ * plain http is only accepted for a local address (tests, a local proxy).
+ */
+export function normaliseBaseUrl(value) {
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new UserError(`base_url "${value}" is not a valid URL.`);
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
+    throw new UserError('base_url must start with https:// (http:// is only accepted for localhost).');
+  }
+  return value.replace(/\/+$/, '');
+}
