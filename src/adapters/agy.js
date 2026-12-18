@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { homeDir } from '../paths.js';
 import { correlationMap } from '../telemetry.js';
 import { startPassthroughRelay } from '../router-relay.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for Antigravity CLI (agy).
 //
@@ -24,6 +25,9 @@ import { startPassthroughRelay } from '../router-relay.js';
 export const id = 'agy';
 export const displayName = 'Antigravity CLI';
 export const KEY_ENV = 'GEMINI_API_KEY';
+// A Blast seat needs its session's name on every request (blast.js); agy on the router has no
+// relay that adds it, so a launch with a seat stops unless pay as you go is wanted (code.js).
+export const carriesSeat = false;
 
 export const installHint = [
   'Antigravity CLI (agy) is not installed. Install it and ensure `agy` is on your PATH.',
@@ -73,7 +77,7 @@ export function parseVersion(text) {
 
 /** Version string of the binary, or null when it does not answer. */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0) return null;
   return parseVersion(`${res.stdout || ''}\n${res.stderr || ''}`);
 }

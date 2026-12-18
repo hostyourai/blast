@@ -455,3 +455,51 @@ test('R7: a model id that starts with a dash never becomes a flag of Pi', () => 
   assert.deepEqual(sessionArgs(['-c'], { extension: '/c/e.js', model: '-e' }), ['-e', '/c/e.js', '-c']);
   assert.deepEqual(sessionArgs(['list'], { extension: '/c/e.js', model: '-e' }), ['list']);
 });
+
+// On a seat (second read of 18 Dec 2026): `pi --continue` restores the model of the earlier
+// session, which can be another provider; a pick in /model can be one too. The extension keeps
+// Pi on the seat: a start or a pick off the seat moves back to the seat's model, and a request
+// that would still go elsewhere is stopped before it is sent.
+test('extensionSource on a seat: Pi starts on, moves back to and only sends on the seat\'s model', async () => {
+  const SEAT_ID = 'zai-org/GLM-5.3';
+  const { models } = buildConfig({ baseUrl: 'https://r.example/v1', models: ROWS.filter((r) => r.id === SEAT_ID), model: SEAT_ID });
+  const source = extensionSource(models.providers[PROVIDER_ID], {}, 'HYAI_API_KEY', { models: [SEAT_ID], start: SEAT_ID });
+  const env = tempEnv();
+  try {
+    const file = path.join(env.HOME, 'seat-ext.js');
+    fs.writeFileSync(file, source);
+    const mod = await import(`${pathToFileURL(file).href}?t=${Date.now()}`);
+    const handlers = {};
+    const set = [];
+    const fakePi = {
+      registerProvider: () => {},
+      on: (name, fn) => { handlers[name] = fn; },
+      setModel: async (m) => { set.push(m); return true; },
+    };
+    mod.default(fakePi);
+    const seatModel = { provider: PROVIDER_ID, id: SEAT_ID };
+    const other = { provider: 'openai', id: 'gpt-5.5' };
+    const told = [];
+    let aborted = 0;
+    const ctx = (model) => ({ model, modelRegistry: { find: (p, id) => (p === PROVIDER_ID && id === SEAT_ID ? seatModel : undefined) }, ui: { notify: (m) => told.push(m) }, abort: () => { aborted += 1; } });
+
+    await handlers.session_start({ type: 'session_start', reason: 'resume' }, ctx(other));
+    assert.deepEqual(set, [seatModel], 'a restored model of another provider moves to the seat');
+    await handlers.session_start({ type: 'session_start', reason: 'startup' }, ctx(seatModel));
+    assert.equal(set.length, 1, 'on the seat nothing moves');
+    await handlers.model_select({ type: 'model_select', model: other, source: 'set' }, ctx(other));
+    assert.equal(set.length, 2);
+    await handlers.model_select({ type: 'model_select', model: { provider: PROVIDER_ID, id: 'zai-org/GLM-5.3'.toUpperCase() }, source: 'set' }, ctx(seatModel));
+    assert.equal(set.length, 2, 'ids compare without case');
+    assert.ok(told.every((t) => /Blast seat/.test(t)) && told.length === 2, told.join(' | '));
+
+    await handlers.before_provider_request({ type: 'before_provider_request', payload: {} }, ctx(seatModel));
+    assert.equal(aborted, 0);
+    await assert.rejects(Promise.resolve().then(() => handlers.before_provider_request({ type: 'before_provider_request', payload: {} }, ctx(other))), /not your Blast seat/);
+    assert.equal(aborted, 1, 'the request off the seat is stopped');
+  } finally {
+    cleanup(env);
+  }
+  // Without a seat the extension only adds the provider.
+  assert.ok(!extensionSource(models.providers[PROVIDER_ID], {}).includes('before_provider_request'));
+});

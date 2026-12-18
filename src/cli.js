@@ -29,7 +29,10 @@ export function parse(argv) {
   // Bare `hyai` opens the agent in this folder, and `hyai -c` continues the
   // last session: one word to start working, the way terminal agents do.
   if (first === undefined) return { command: 'code', args: [] };
-  if (first === '-c' || first === '--continue') return { command: 'code', args: argv };
+  // The agent continues in its own words (code.js): Codex has no -c for it, its -c is --config.
+  if (first === '-c' || first === '--continue') return { command: 'code', args: rest, continueLast: first };
+  // `hyai --pay-as-you-go`: the same start, on the shared router on purpose (blast.js).
+  if (first === '--pay-as-you-go') return { command: 'code', args: argv };
   if (first === 'help' || first === '--help' || first === '-h') return { command: 'help', args: rest };
   if (first === '--version' || first === '-v' || first === 'version') return { command: 'version', args: [] };
   return { command: first, args: rest };
@@ -54,12 +57,12 @@ export async function main(argv, io = {}) {
 }
 
 async function dispatch(argv, io) {
-  const { command, args } = parse(argv);
+  const { command, args, continueLast } = parse(argv);
   if (command === 'version') {
     (io.out || process.stdout).write(`${VERSION}\n`);
     return 0;
   }
   const run = COMMANDS[command];
   if (!run) throw new UserError(`Unknown command "${command}". Run "hyai help".`, 2);
-  return run(args, io);
+  return run(args, continueLast ? { ...io, continueLast } : io);
 }

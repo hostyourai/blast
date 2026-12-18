@@ -4,9 +4,12 @@ import https from 'node:https';
 import path from 'node:path';
 import { peerUid } from './router-relay.js';
 import { HOSTYOURAI } from './routers.js';
+import { forwardOnSeat, pipeTo, traceContext } from './seat-relay.js';
 
 // Your own Claude and your Blast seat in one Claude Code session (16 Dec 2026): both in /model,
-// and the seat's fast lane when the Claude login's limit is reached.
+// and the seat's fast lane when the Claude login's limit is reached. Only on opt-in since
+// 18 Dec 2026 (BLAST_OWN_LOGIN=1, see ownLane): a seat session otherwise sends every request to
+// our router, through the seat relay (seat-relay.js).
 //
 // Claude Code runs on the person's own Claude login (subscription or Anthropic key) with this
 // relay on 127.0.0.1 as its address:
@@ -15,7 +18,9 @@ import { HOSTYOURAI } from './routers.js';
 //   - every other request goes to Anthropic exactly as Claude Code sent it, without the router key;
 //   - when Anthropic answers that the subscription's limit is reached (429 with
 //     anthropic-ratelimit-unified-status: rejected), the same request goes on on the seat's model,
-//     and so does every Claude request after it until the limit resets: then the fast lane.
+//     and so does every Claude request after it until the limit resets: then the fast lane;
+//   - a request to the seat goes the way the seat relay sends it (forwardOnSeat): with a
+//     traceparent, waited in line on an in_line 429, and stopped on a 409 that does not resolve.
 // hostyourai.com never receives a vendor login (launch-mode.js); the login stays on this machine.
 // The relay takes only connections of this user (peerUid) that carry the session's relay header,
 // never a request from a web page.
@@ -26,7 +31,7 @@ export const RELAY_HEADER = 'x-hyai-relay';
 // Per connection: never passed on either way.
 const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'upgrade', 'host', 'content-length', RELAY_HEADER]);
 // What a request to the seat keeps of what Claude Code sent: what it says about the request.
-const TO_SEAT = ['content-type', 'accept', 'anthropic-version', 'anthropic-beta', 'traceparent', 'tracestate', 'user-agent'];
+const TO_SEAT = ['content-type', 'accept', 'anthropic-version', 'anthropic-beta', 'user-agent'];
 const NOT_RETURNED = new Set(['connection', 'keep-alive', 'transfer-encoding', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'upgrade', 'set-cookie']);
 // A path of the API: one leading slash, plain characters; `//`, `.` and `..` are refused apart.
 const API_PATH = /^\/[A-Za-z0-9_~.\/-]*(?:\?[^#\s]*)?$/;
@@ -52,11 +57,13 @@ export function limitReached(status, headers = {}, now = Date.now()) {
 
 /**
  * Whether a launch runs on both lanes: Claude Code, on HostYourAI, with a seat session, not pay
- * as you go, and a Claude login hyai can see on this machine. BLAST_OWN_LOGIN=0 keeps the session
- * on the seat only. A team router has its own Own subscription step for this (launch-mode.js).
+ * as you go, a Claude login hyai can see on this machine, and the person's opt-in,
+ * BLAST_OWN_LOGIN=1 (18 Dec 2026). A login on the machine alone is no opt-in: a seat session
+ * sends every request to our router. A team router has its own Own subscription step for this
+ * (launch-mode.js).
  */
 export function ownLane({ agent, kind, session, payAsYouGo, signedIn, env = {} }) {
-  return agent === 'claude' && kind === HOSTYOURAI && Boolean(session) && !payAsYouGo && signedIn === true && env.BLAST_OWN_LOGIN !== '0';
+  return agent === 'claude' && kind === HOSTYOURAI && Boolean(session) && !payAsYouGo && signedIn === true && env.BLAST_OWN_LOGIN === '1';
 }
 
 function answer(res, status, message) {
@@ -108,10 +115,11 @@ function withModel(body, model) {
   }
 }
 
-function send(target, { method, headers, body }) {
+function send(target, { method, headers, body, signal = null }) {
   const lib = target.protocol === 'https:' ? https : http;
   return new Promise((resolve, reject) => {
-    const up = lib.request(target, { method, headers: { ...headers, 'content-length': String(body.length) } }, resolve);
+    // `signal`: Claude Code hung up, so the request upstream is closed too.
+    const up = lib.request(target, { method, headers: { ...headers, 'content-length': String(body.length) }, ...(signal ? { signal } : {}) }, resolve);
     up.on('error', reject);
     up.end(body);
   });
@@ -121,8 +129,7 @@ function pipeBack(got, res) {
   const back = {};
   for (const [name, value] of Object.entries(got.headers)) if (!NOT_RETURNED.has(name)) back[name] = value;
   res.writeHead(got.statusCode || 502, back);
-  got.pipe(res);
-  got.on('error', () => res.destroy());
+  pipeTo(got, res);
 }
 
 function writeState(file, state) {
@@ -143,10 +150,14 @@ function writeState(file, state) {
  *   headers     added to every request to the router (the session's name)
  *   token       the value of the relay header Claude Code sends (ANTHROPIC_CUSTOM_HEADERS)
  *   stateFile   where the lane is written for the status line
+ *   onBusy      called when the seat answers 429 in_line (busy.js), which says it once a minute
+ *   onSeat      told what the router says of the seat (seat-signals.js); only for seat answers
  */
-export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatModels = [], fallback, headers = {}, token, stateFile = null, ownerOf = peerUid, now = () => Date.now() }) {
+export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatModels = [], fallback, headers = {}, token, stateFile = null, ownerOf = peerUid, now = () => Date.now(), onBusy = null, onSeat: tellSeat = null, sleep = undefined, limits = {} }) {
   const uid = process.getuid();
   const owners = new WeakMap();
+  // The seat stopped this session (seat-signals.js): its later seat requests are answered here.
+  let stopped = null;
   let state = { lane: 'own', until: null, model: fallback };
   writeState(stateFile, state);
   const own = new URL(ownBase);
@@ -159,17 +170,37 @@ export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatM
     t.search = q !== undefined ? `?${q}` : '';
     return t;
   };
-  const toSeat = (req, body) => {
+  // One request to the seat: sent, and asked again, the way the seat relay does (forwardOnSeat).
+  const viaSeat = async (req, body, res) => {
+    if (stopped) {
+      res.writeHead(stopped.status, { 'content-type': 'application/json', 'content-length': String(stopped.body.length) });
+      res.end(stopped.body);
+      return;
+    }
     const out = {};
     for (const name of TO_SEAT) if (req.headers[name] !== undefined) out[name] = req.headers[name];
     // Claude Code's gateway hints (main work, subagent, compaction) say nothing about who it is.
     for (const [name, value] of Object.entries(req.headers)) if (name.startsWith('x-claude-code-')) out[name] = value;
-    return send(target(seat, req.url), { method: req.method, headers: { ...out, ...headers, authorization: `Bearer ${key}` }, body });
+    // The agent's trace goes on; without one the request starts its own (AGENTS.md: every call to our services carries one).
+    const sent = { ...out, ...traceContext(req.headers), ...headers, authorization: `Bearer ${key}` };
+    let closed = false;
+    const hangUp = new AbortController();
+    res.on('close', () => {
+      closed = true;
+      if (!res.writableFinished) hangUp.abort();
+    });
+    const result = await forwardOnSeat({ send: () => send(target(seat, req.url), { method: req.method, headers: sent, body, signal: hangUp.signal }), res, onBusy, onSeat: tellSeat, ...(sleep ? { sleep } : {}), now, limits, gone: () => closed && !res.writableEnded, signal: hangUp.signal, halted: () => stopped });
+    if (result && result.stop && !stopped) stopped = result.stop;
   };
-  const toOwn = (req, body) => {
+  const toOwn = (req, body, res) => {
     const out = {};
-    for (const [name, value] of Object.entries(req.headers)) if (!HOP.has(name)) out[name] = value;
-    return send(target(own, req.url), { method: req.method, headers: { ...out, host: own.host }, body });
+    for (const [name, value] of Object.entries(req.headers)) if (!HOP.has(name) && name !== 'traceparent' && name !== 'tracestate') out[name] = value;
+    const hangUp = new AbortController();
+    res.on('close', () => {
+      if (!res.writableFinished) hangUp.abort();
+    });
+    // A trace on every outbound call (AGENTS.md), the own lane too: Claude Code's, or a new one.
+    return send(target(own, req.url), { method: req.method, headers: { ...out, ...traceContext(req.headers), host: own.host }, body, signal: hangUp.signal });
   };
 
   const server = http.createServer(async (req, res) => {
@@ -217,14 +248,14 @@ export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatM
     }
     try {
       if (onSeat) {
-        pipeBack(await toSeat(req, body), res);
+        await viaSeat(req, body, res);
         return;
       }
       if (model !== null && limited) {
-        pipeBack(await toSeat(req, withModel(body, fallback)), res);
+        await viaSeat(req, withModel(body, fallback), res);
         return;
       }
-      const got = await toOwn(req, body);
+      const got = await toOwn(req, body, res);
       const limit = model !== null ? limitReached(got.statusCode, got.headers, now()) : { reached: false };
       if (!limit.reached) {
         pipeBack(got, res);
@@ -234,7 +265,7 @@ export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatM
       got.resume();
       state = { lane: 'seat', until: limit.until, model: fallback };
       writeState(stateFile, state);
-      pipeBack(await toSeat(req, withModel(body, fallback)), res);
+      await viaSeat(req, withModel(body, fallback), res);
     } catch (e) {
       // The reason only as a code (ECONNREFUSED, ENOTFOUND): an error text can repeat a header.
       answer(res, 502, `blast could not reach ${onSeat ? 'your seat' : 'Anthropic'} (${e.code || 'no answer'}).`);

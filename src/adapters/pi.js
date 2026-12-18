@@ -8,6 +8,7 @@ import { AUTOPILOT_ID } from '../preferences.js';
 import { autopilotLabel, routerOf } from '../models.js';
 import { correlationMap } from '../telemetry.js';
 import { VERSION } from '../version.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for Pi (https://pi.dev, @earendil-works/pi-coding-agent, MIT), a minimal terminal coding
 // agent. T3 Code drives it too, through its own Pi driver (`pi --mode rpc`).
@@ -94,7 +95,7 @@ export function findBinary(env = process.env) {
 
 /** Version string of the binary, or null when it does not answer. */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0) return null;
   const m = `${res.stdout || ''}\n${res.stderr || ''}`.match(/(\d+\.\d+\.\d+)/);
   return m ? m[1] : null;
@@ -255,7 +256,7 @@ export function launchEnv({ dir, key, env = process.env }) {
  * read from Pi's environment as a literal, which every Pi takes (0.73 sends "$HYAI_API_KEY" as
  * it is, 1.7 sends a bare name as it is).
  */
-export function extensionSource(provider, headers = {}) {
+export function extensionSource(provider, headers = {}, keyEnv = KEY_ENV, seat = null) {
   const { apiKey: _reference, ...rest } = provider;
   const config = { ...rest, ...(Object.keys(headers).length > 0 ? { headers } : {}) };
   return [
@@ -263,10 +264,39 @@ export function extensionSource(provider, headers = {}) {
     `const provider = ${JSON.stringify(config, null, 2)};`,
     '',
     'export default function (pi) {',
-    `  pi.registerProvider(${JSON.stringify(PROVIDER_ID)}, { ...provider, apiKey: process.env.${KEY_ENV} });`,
+    `  pi.registerProvider(${JSON.stringify(PROVIDER_ID)}, { ...provider, apiKey: process.env.${keyEnv} });`,
+    ...(seat ? seatGuard(seat) : []),
     '}',
     '',
   ].join('\n');
+}
+
+/**
+ * On a Blast seat (second read of 18 Dec 2026): Pi stays on the seat's model. `--continue`
+ * restores the earlier session's model, which can be another provider's, and /model offers the
+ * person's own providers: a start or a pick off the seat moves back to the seat's model, and a
+ * request that would still go elsewhere is stopped before it is sent.
+ */
+function seatGuard({ models, start }) {
+  const ids = models.map((m) => String(m).toLowerCase());
+  const line = `That model is not your Blast seat: this session stays on ${start}. Another provider or model, pay as you go: blast run pi --pay-as-you-go`;
+  return [
+    `  const seat = ${JSON.stringify(ids)};`,
+    `  const line = ${JSON.stringify(line)};`,
+    `  const onSeat = (m) => Boolean(m) && m.provider === ${JSON.stringify(PROVIDER_ID)} && seat.includes(String(m.id).toLowerCase());`,
+    '  const back = async (ctx) => {',
+    `    const target = ctx.modelRegistry && ctx.modelRegistry.find(${JSON.stringify(PROVIDER_ID)}, ${JSON.stringify(start)});`,
+    '    if (target) await pi.setModel(target);',
+    "    if (ctx.ui) ctx.ui.notify(line, 'warning');",
+    '  };',
+    '  pi.on(\'session_start\', async (_event, ctx) => { if (!onSeat(ctx.model)) await back(ctx); });',
+    '  pi.on(\'model_select\', async (event, ctx) => { if (!onSeat(event.model)) await back(ctx); });',
+    '  pi.on(\'before_provider_request\', (_event, ctx) => {',
+    '    if (onSeat(ctx.model)) return undefined;',
+    '    ctx.abort();',
+    '    throw new Error(line);',
+    '  });',
+  ];
 }
 
 // Pi's own commands (cli.md): they manage packages, logins and MCP servers and start no session.
@@ -320,11 +350,14 @@ function writeExtension(dir, text) {
 }
 
 /** How to start Pi on the user's own agent directory, with this launch's extension. */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, keyEnv = KEY_ENV, strict = false }) {
   const provider = config.models.providers[PROVIDER_ID];
   // Pi 0.73 names only the OpenAI SDK; a fixed `pi/` name lets the router tell every Pi version (no version spawn).
   const headers = { 'User-Agent': `pi/unknown (hyai-code/${VERSION})`, ...correlationMap(telemetry) };
-  const file = writeExtension(path.join(cacheDir, 'pi'), extensionSource(provider, headers));
+  // `strict`: a seat session, where Pi stays on the seat's models (seatGuard).
+  const seat = strict && config.model ? { models: provider.models.map((m) => m.id), start: config.model } : null;
+  // `keyEnv`: an own endpoint's key has a variable of its own (code.js, launchEndpoint).
+  const file = writeExtension(path.join(cacheDir, 'pi'), extensionSource(provider, headers, keyEnv, seat));
   const notes = [`your own Pi setup is loaded; the router's models are added as provider "${PROVIDER_ID}" for this session.`];
   // Before 29 Nov 2026 hyai kept Pi's sessions in a directory of its own; -c and --resume now look in the user's.
   const earlier = path.join(agentDir(provider.baseUrl, env), 'sessions');
@@ -334,7 +367,7 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   return {
     command: bin,
     args: sessionArgs(args, { extension: file, model: config.model }),
-    env: { ...env, [KEY_ENV]: key },
+    env: { ...env, [keyEnv]: key },
     configFile: file,
     notes,
     cleanup: () => fs.rmSync(file, { force: true }),

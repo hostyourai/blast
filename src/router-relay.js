@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { execFile } from 'node:child_process';
+import { busyAnswer, noticeFrom, sendBusyAnswer } from './busy.js';
 
 // A relay to the router on 127.0.0.1, for an agent whose model requests are made by another
 // process than the one hyai starts (Hermes's gateway). The router key stays in hyai and is added
@@ -123,11 +124,25 @@ function checkLocalRequest(req, res, here) {
   return true;
 }
 
-function pipeUpstream(req, res, target, headers) {
+function pipeUpstream(req, res, target, headers, onBusy = null, onSeat = null) {
   const lib = target.protocol === 'https:' ? https : http;
-  const up = lib.request(target, { method: req.method, headers }, (got) => {
+  const up = lib.request(target, { method: req.method, headers }, async (got) => {
     const back = {};
     for (const [name, value] of Object.entries(got.headers)) if (!NOT_RETURNED.has(name)) back[name] = value;
+    // A 429 is read for in_line (busy.js) and sent on as it came; anything else is streamed. One
+    // that breaks off ends the agent's request with a 502, so the agent asks again (review of 17 Dec 2026).
+    let read;
+    try {
+      read = await busyAnswer(got, onBusy, { onSeat });
+    } catch {
+      answer(res, 502, 'hyai: the router\'s answer broke off.');
+      return;
+    }
+    if (read !== null) {
+      sendBusyAnswer(read, got, res, back);
+      return;
+    }
+    noticeFrom(got, onSeat);
     res.writeHead(got.statusCode || 502, back);
     got.pipe(res);
     got.on('error', () => res.destroy());
@@ -148,8 +163,11 @@ function pipeUpstream(req, res, target, headers) {
  *   port      the port to ask for (0: any free one); when it is taken another one, `preferred: false`
  *   headers   added to every request to the router (the launch id)
  *   ownerOf   finds the uid at the other end of a connection (tests)
+ *   onBusy    called when the router answers 429 in_line (busy.js), which says it once a minute
+ *   onSeat    told what the router says of the seat: the one-machine notice, a 409
+ *             seat_one_machine, a 402 seat_ended (seat-signals.js)
  */
-export async function startRouterRelay({ baseUrl, key, agentKey, port = 0, headers = {}, ownerOf = peerUid }) {
+export async function startRouterRelay({ baseUrl, key, agentKey, port = 0, headers = {}, ownerOf = peerUid, onBusy = null, onSeat = null }) {
   const uid = process.getuid();
   const owners = new WeakMap();
   const server = http.createServer(async (req, res) => {
@@ -173,7 +191,7 @@ export async function startRouterRelay({ baseUrl, key, agentKey, port = 0, heade
     }
     const out = {};
     for (const name of PASSED) if (req.headers[name] !== undefined) out[name] = req.headers[name];
-    pipeUpstream(req, res, target, { ...out, ...headers, authorization: `Bearer ${key}` });
+    pipeUpstream(req, res, target, { ...out, ...headers, authorization: `Bearer ${key}` }, onBusy, onSeat);
   });
 
   let preferred = true;

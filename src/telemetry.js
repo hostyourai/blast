@@ -1,6 +1,6 @@
 import os from 'node:os';
 import crypto from 'node:crypto';
-import { SESSION_HEADER } from './blast.js';
+import { MACHINE_ENV, MACHINE_HEADER, SESSION_ENV, SESSION_HEADER } from './blast.js';
 
 // Agent telemetry: every agent hyai starts reports what it did to the router
 // it talks to. On by default, for every agent, whatever flags the launch had.
@@ -256,11 +256,30 @@ export function codexOverrides(t) {
  */
 export function correlationHeaders(t) {
   if (!t) return null;
-  // A launch on a Blast seat names its coding session (blast.js): that is how the router knows
-  // the request may run on the seat, so it goes along with telemetry off too.
-  const pairs = [[SESSION_HEADER, t.session], ...(t.on ? [['x-hyai-launch', t.launchId], ['x-hyai-org', t.organization]] : [])];
+  // A launch on a Blast seat names its coding session and this install (seatHeaders): that is how
+  // the router knows the request may run on the seat, so it goes along with telemetry off too.
+  const pairs = [...seatHeaders(t), ...(t.on ? [['x-hyai-launch', t.launchId], ['x-hyai-org', t.organization]] : [])];
   const lines = pairs.filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/[\r\n]/g, ' ')}`);
   return lines.length > 0 ? lines.join('\n') : null;
+}
+
+/**
+ * The headers that put a request on a Blast seat, in the one place that decides them: the
+ * session's name (blast.js) and, next to it, this install's id (machine.js: one seat,
+ * one sign-in). Not telemetry: they bind the request to the seat, so they go with telemetry off,
+ * and the machine never goes without a session. [[name, value], ...], empty without a session.
+ */
+export function seatHeaders(t) {
+  if (!t || !t.session) return [];
+  return [[SESSION_HEADER, t.session], ...(t.machine ? [[MACHINE_HEADER, t.machine]] : [])];
+}
+
+/**
+ * The variable a seat header's value travels in, for an agent whose config file outlives the
+ * launch (OpenCode). A function, not a table: blast.js and this module import each other.
+ */
+export function seatHeaderEnv(name) {
+  return { [SESSION_HEADER]: SESSION_ENV, [MACHINE_HEADER]: MACHINE_ENV }[name];
 }
 
 /** correlationHeaders as a name to value map, for an agent that takes headers as an object. */

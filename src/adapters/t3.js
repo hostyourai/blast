@@ -1,16 +1,19 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { homeDir } from '../paths.js';
 import { AUTOPILOT_ID } from '../preferences.js';
 import { ON_SEAT, autopilotLabel } from '../models.js';
-import { withoutSeatOnly } from '../blast.js';
+import { modelsNamed, providerEscapes, withoutSeatOnly } from '../blast.js';
+import { UserError } from '../errors.js';
 import * as claude from './claude.js';
 import * as codex from './codex.js';
 import * as opencode from './opencode.js';
 import * as pi from './pi.js';
 import { telemetryNotes } from '../telemetry.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for T3 Code (https://github.com/pingdotgg/t3code, MIT), the open-source control plane
 // for coding agents from T3 Tools. T3 Code is a server (`t3`) with a web, desktop and phone
@@ -83,7 +86,7 @@ export function findBinary(env = process.env) {
 
 /** Version string of the launcher ("t3 v0.1.7" gives 0.1.7), or null. */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0 || !res.stdout) return null;
   const m = res.stdout.match(/(\d+\.\d+\.\d+)/);
   return m ? m[1] : null;
@@ -145,6 +148,57 @@ export function quoteArg(arg) {
 /** An argument list as one launch-argument string, the way T3 reads it back. */
 export function joinArgs(args) {
   return args.map(quoteArg).join(' ');
+}
+
+/**
+ * A launch-argument string split the way a shell would (T3's tokenizer is shell-like): spaces
+ * apart, single and double quotes kept together, a backslash escapes the next character.
+ */
+export function splitArgs(text) {
+  const out = [];
+  let cur = '';
+  let quote = null;
+  let started = false;
+  const s = String(text || '');
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else if (c === '\\' && quote === '"' && i + 1 < s.length) cur += s[++i];
+      else cur += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      started = true;
+    } else if (c === '\\' && i + 1 < s.length) {
+      cur += s[++i];
+      started = true;
+    } else if (/\s/.test(c)) {
+      if (started) out.push(cur);
+      cur = '';
+      started = false;
+    } else {
+      cur += c;
+      started = true;
+    }
+  }
+  if (started) out.push(cur);
+  return out;
+}
+
+/**
+ * Why the person's own Codex launch arguments (T3's settings, T3CODE_CODEX_LAUNCH_ARGS) cannot
+ * run on a seat, or null (18 Dec 2026): they come after blast's and win, so one that sends Codex
+ * to another provider, or names a model the seat does not run, would leave the seat.
+ */
+export function seatArgsProblem(sources, seatModels = []) {
+  for (const [where, text] of sources) {
+    const tokens = splitArgs(text);
+    const away = providerEscapes('codex', tokens);
+    if (away.length > 0) return `${where} (${away.join(', ')}) ${away.length === 1 ? 'sends' : 'send'} Codex inside T3 to another provider, not your Blast seat, so nothing started: on a seat every request goes to the seat. On the seat: take ${away.length === 1 ? 'it' : 'them'} out.`;
+    const off = modelsNamed('codex', tokens).filter((m) => !seatModels.some((id) => id.toLowerCase() === m.toLowerCase()));
+    if (off.length > 0) return `${off.join(', ')} ${off.length === 1 ? 'is' : 'are'} not on your Blast seat (${seatModels.join(', ')}), named in ${where}, so nothing started: on a seat every request runs on the seat's model. On the seat: take the model out.`;
+  }
+  return null;
 }
 
 /** The router's rows as T3 custom models: { slug, name }. Autopilot last, with its label. */
@@ -261,8 +315,9 @@ export function mergeSettings(current, { modes, models = [], autopilot = null, m
   // before the seat, or is a pick in T3; hyai's own `model` setting is the durable way to keep
   // another model, and then `main` is that one. Otherwise T3 starts on the seat, like every agent.
   // OpenCode inside T3 names the session like Claude Code and Codex on the router; Pi does not.
+  // Pi never carries the seat; without hyai's Pi in this launch (`piOn` false) a Pi selection moves too.
   const offSeat = (sel, target) => prepaid.includes(target) && Boolean(sel) && typeof sel === 'object' && !prepaid.includes(sel.model)
-    && ((sel.instanceId || sel.provider) === 'opencode' || seatAgents.some((a) => INSTANCES[a] === (sel.instanceId || sel.provider) && modes[a] === 'router'));
+    && ((sel.instanceId || sel.provider) === 'opencode' || (!piOn && (sel.instanceId || sel.provider) === 'pi') || seatAgents.some((a) => INSTANCES[a] === (sel.instanceId || sel.provider) && modes[a] === 'router'));
   if (routerInstance && main && (!out.defaultModelSelection || !fits(out.defaultModelSelection) || offSeat(out.defaultModelSelection, main))) {
     out.defaultModelSelection = { instanceId: routerInstance, model: main };
   }
@@ -308,8 +363,17 @@ function pick(env, names) {
  *   teamModels  the team's rows for a seat's model picker
  *   dataDir     where T3's data directory goes when the user names none
  */
-export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = [], env = process.env, cacheDir, dataDir, telemetry = null, modes, plan = null, teamModels = [], launchToken = null, findAgent = (a, e) => a.findBinary(e), readBundled = undefined, mcp = null }) {
+export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = [], env = process.env, cacheDir, dataDir, telemetry = null, modes, plan = null, teamModels = [], launchToken = null, findAgent = (a, e) => a.findBinary(e), readBundled = undefined, mcp = null, payPerToken = false, seatModels = [], hint = null }) {
   const notes = [];
+  // On a seat the person's own Codex launch arguments are read before anything is written: one
+  // that would take Codex off the seat stops the launch (seatArgsProblem).
+  if (plan && telemetry && telemetry.session) {
+    // A data directory the person named is read too (second read of 18 Dec 2026), never written.
+    const where = t3Home({ env, args, dataDir });
+    const saved = where.home ? ownCodexArgs(readJson(path.join(where.home, 'userdata', 'settings.json'))) : '';
+    const problem = seatArgsProblem([['T3 Code\'s Codex launch arguments', saved], ['T3CODE_CODEX_LAUNCH_ARGS', env.T3CODE_CODEX_LAUNCH_ARGS || '']], seatModels);
+    if (problem) throw new UserError(`${problem}${hint ? ` ${hint}` : ''}`);
+  }
   // Files of this launch (Codex's model list, the OpenCode config) stay apart from the plain agents' ones.
   const ownCache = cacheDir ? path.join(cacheDir, 't3') : null;
   // The inner agents are found on PATH, never through HYAI_AGENT_BIN (that names t3 here).
@@ -345,8 +409,9 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
   let opencodeEnv = {};
   if (plan) {
     const config = opencode.buildConfig({ baseUrl, models: plan.models, autopilot: plan.autopilot, kind, model: plan.main.id, smallModel: plan.small.id, telemetry, mcp });
-    const launch = opencode.prepareLaunch({ bin: 'opencode', config, key, env: agentEnv, cacheDir: ownCache, versionOf: () => null, telemetry: null });
-    opencodeEnv = { ...pick(launch.env, ['OPENCODE_CONFIG', ...Object.keys(opencode.QUIET_BY_DEFAULT)]), ...opencode.sessionEnv(telemetry) };
+    const strict = Boolean(telemetry && telemetry.session);
+    const launch = opencode.prepareLaunch({ bin: 'opencode', config, key, env: agentEnv, cacheDir: ownCache, versionOf: () => null, telemetry: null, strict });
+    opencodeEnv = { ...pick(launch.env, ['OPENCODE_CONFIG', ...(strict ? ['OPENCODE_CONFIG_CONTENT'] : []), ...Object.keys(opencode.QUIET_BY_DEFAULT)]), ...opencode.sessionEnv(telemetry) };
     // T3 starts `opencode` by name. One hyai found off PATH (its own from the installer, or
     // OpenCode's own ~/.opencode/bin) gets its folder on T3's PATH, so T3 can start it.
     const found = findAgent(opencode, agentEnv);
@@ -358,12 +423,17 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
 
   // Pi, like OpenCode, only runs on the router's models: T3's Pi instance starts `pi --mode rpc`
   // with the server's environment, so PI_CODING_AGENT_DIR points it at hyai's agent directory.
-  // A Blast session cannot be named there: that directory's settings outlive the launch. So with
-  // a seat Pi gets what is usable per token, never a model that only the seat made usable.
+  // A Blast session cannot be named there: that directory's settings outlive the launch. So on a
+  // seat Pi would run pay as you go: only with the stored opt-in (`payPerToken`, review of 17 Dec
+  // 2026), and then on what is usable per token, never a model that only the seat made usable.
+  // Without it Pi gets no router key in this launch at all.
   let piEnv = {};
-  const piBin = plan ? findAgent(pi, agentEnv) : null;
+  let piOffDir = null;
   const onSeat = Boolean(plan && telemetry && telemetry.session);
-  if (plan) {
+  const piOff = onSeat && !payPerToken;
+  const piFound = plan ? findAgent(pi, agentEnv) : null;
+  const piBin = piOff ? null : piFound;
+  if (plan && !piOff) {
     // A session that lists the seat's models only (blast.js, listOnSeat) keeps the whole list
     // for Pi, which pays per token either way.
     const whole = plan.offSeat || plan;
@@ -374,6 +444,14 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
     const config = pi.buildConfig({ baseUrl, models: piModels, autopilot: whole.autopilot, kind, model: piMain });
     const dir = pi.writeAgentDir({ baseUrl, config, env: agentEnv });
     piEnv = pick(pi.launchEnv({ dir, key, env: agentEnv }), ['PI_CODING_AGENT_DIR', ...Object.keys(pi.QUIET_BY_DEFAULT)]);
+  } else if (piOff) {
+    // A Pi instance switched on in T3 before still starts: in this session it gets an empty agent
+    // directory, so no provider of the person's own and no login (second read of 18 Dec 2026).
+    // The choice in T3's settings stays theirs for a later launch.
+    const empty = path.join(ownCache || path.join(os.tmpdir(), 'hyai-t3'), `pi-off-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+    fs.mkdirSync(empty, { recursive: true, mode: 0o700 });
+    piEnv = { PI_CODING_AGENT_DIR: empty };
+    piOffDir = empty;
   }
 
   // T3's data directory: hyai's own unless the user named one; only hyai's own is written to.
@@ -408,6 +486,7 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
   const launchArgs = [joinArgs(codexArgs), userCodexArgs, (env.T3CODE_CODEX_LAUNCH_ARGS || '').trim()].filter(Boolean).join(' ');
   if (!codexBin) notes.push('Codex is not on this machine; to use it in T3, install it (npm install -g @openai/codex) and start again.');
   if (onSeat && piBin) notes.push('Pi inside T3 does not run on your Blast seat (its settings outlive this session): its models are pay as you go. Pi on your seat: hyai run pi');
+  if (piOff && piFound) notes.push('Pi inside T3 is off in this session: it cannot carry your Blast seat (its settings outlive this session), so it would run pay as you go. Pi on your seat: hyai run pi. Pi inside T3, pay as you go: hyai run t3 --pay-as-you-go');
   for (const note of telemetryNotes(telemetry)) notes.push(note);
   if (models.length) notes.push(`T3's model picker shows ${models.length + (autopilot ? 1 : 0)} of the team's models under Claude and Codex${hiddenCount ? '; its own vendor models are hidden there while they run on the team\'s models' : ''}.`);
 
@@ -428,6 +507,8 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
     },
     configFile,
     notes,
+    // The empty Pi directory goes with the session.
+    ...(piOffDir ? { cleanup: () => fs.rmSync(piOffDir, { recursive: true, force: true }) } : {}),
   };
 }
 
@@ -569,6 +650,33 @@ export function envEntries(launchEnv, baseEnv = {}, always = []) {
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// The launch profile (launch-profile.js): defaults a person may set otherwise in the app.
+const PROFILE_VARS = new Set(['CLAUDE_CODE_ATTRIBUTION_HEADER', 'CLAUDE_CODE_GATEWAY_HINT_HEADERS', 'CLAUDE_CODE_RETRY_WATCHDOG', 'CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS', 'MAX_MCP_OUTPUT_TOKENS', 'BASH_MAX_OUTPUT_LENGTH']);
+// Names hyai writes for an agent: an old one the launch no longer sets is stale, not the person's.
+const MANAGED_VARS = /^(ANTHROPIC_|OPENAI_|CLAUDE_|CODEX_|HYAI_|OTEL_|PI_)/;
+
+/**
+ * The environment of one of hyai's instances in the app, merged by name (review of 17 Dec 2026):
+ * hyai's names follow the launch, a launch profile value the person set there stays, an entry of
+ * their own (another name) stays, and a name of hyai's that the launch no longer sets goes.
+ */
+export function mergeEnvironment(existing, entries) {
+  const before = new Map();
+  for (const e of Array.isArray(existing) ? existing : []) {
+    if (e && typeof e === 'object' && typeof e.name === 'string' && e.name) before.set(e.name, e);
+  }
+  const out = new Map();
+  for (const e of entries) {
+    const theirs = before.get(e.name);
+    out.set(e.name, PROFILE_VARS.has(e.name) && theirs && typeof theirs.value === 'string' && theirs.value !== '' ? theirs : e);
+  }
+  for (const [name, e] of before) {
+    if (out.has(name)) continue;
+    if (PROFILE_VARS.has(name) || !MANAGED_VARS.test(name)) out.set(name, e);
+  }
+  return [...out.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
 /**
  * The app's settings with hyai's two provider instances set (everything else as it was):
  *   claudeEnv / codexEnv   provider environment entries (envEntries)
@@ -595,7 +703,7 @@ export function mergeAppProviders(current, { claudeEnv = [], codexEnv = [], code
   for (const p of plan) {
     const id = APP_INSTANCES[p.agent];
     const existing = instances[id] && typeof instances[id] === 'object' ? instances[id] : {};
-    instances[id] = { ...existing, driver: p.driver, displayName: APP_NAMES[p.agent], ...(p.enabled && typeof existing.enabled !== 'boolean' ? { enabled: true } : {}), environment: p.environment, config: { ...(existing.config || {}), ...p.config } };
+    instances[id] = { ...existing, driver: p.driver, displayName: APP_NAMES[p.agent], ...(p.enabled && typeof existing.enabled !== 'boolean' ? { enabled: true } : {}), environment: mergeEnvironment(existing.environment, p.environment), config: { ...(existing.config || {}), ...p.config } };
     const cur = prefs[id] && typeof prefs[id] === 'object' ? prefs[id] : {};
     const onTeam = new Set(rows.map((r) => r.slug));
     prefs[id] = { ...cur, hiddenModels: (builtIn[p.driver] || []).filter((m) => !onTeam.has(m)), modelOrder: Array.isArray(cur.modelOrder) ? cur.modelOrder : [] };

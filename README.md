@@ -159,7 +159,9 @@ asks you to paste a key. `blast login --key`, a pipe or CI always paste a key.
 Each router and team you sign in to is kept. `blast whoami` lists them and
 `blast login --use <number or name>` switches to another one.
 
-`blast logout` removes the active key; your other sign-ins stay.
+`blast logout` removes the active key; your other sign-ins stay. On your own
+endpoint (see "Your own endpoint") it signs out of the endpoint first: its key
+is removed and sessions start at your router sign-in again.
 
 ## Blast seats
 
@@ -185,11 +187,58 @@ blast run claude --pay-as-you-go
 router gives it. A session prints at its start which models run on a seat and
 that every other model is pay as you go.
 
+On a seat:
+
+- Every request runs on the seat's model. The agent talks to a relay on
+  `127.0.0.1` that blast starts for the session: the relay holds your
+  HostYourAI key (the agent only gets a token for this session) and sends a
+  request on to HostYourAI only when it asks for the seat's model. A request
+  for another model, from a setting, a project's config or a subagent, gets
+  one line that says so instead. The relay sends on the model APIs, the model
+  list and telemetry, nothing else, and your key reaches no agent under any
+  name. OpenCode keeps a project's `opencode.json` for everything but the
+  provider and the models, which blast pins on a seat. Pi stays on the seat's
+  model: a session it continues (`--continue`) or a pick in `/model` on
+  another provider moves back to the seat, and a request that would still go
+  elsewhere is stopped.
+- Every request names the session and this install (a random id in the config
+  folder, `x-blast-machine`), also with telemetry off: one seat runs on one
+  machine. A seat in use on another machine gets one line at the start; when
+  HostYourAI refuses this machine, or the seat ends during a session, the
+  session stops with one line and never goes on pay as you go. When the seat
+  keeps answering that it already runs another agent, the session stops with
+  HostYourAI's message instead of trying again and again.
+- When a box is busy you read "Busy right now, you are in line." at the start
+  and, at most once a minute, while you work. The relay waits as the router
+  asks and tries again, so the agent sees no error.
+- Every request carries a W3C `traceparent`: the agent's own, or a new one.
+- When Blast moves your plan to another model, the start says so once, with a
+  link to what changed.
+- The session never runs pay as you go by accident. It does not start when the
+  seat cannot be looked up (no network, the router busy, an answer it does not
+  know), when the seat names no model or its model is not on your model list
+  right now, when your saved `model` or `small_model` is not the seat's, when
+  you name another model to the agent (`--model`, Codex's `-c model=`), or
+  when an argument sends the agent to another provider (Codex's `--oss` or
+  `-c model_provider=`, `--provider` for OpenCode and Pi, OpenCode's
+  `--server` or `--attach`, Codex launch arguments in T3 Code). A machine of
+  your own is no part of a seat session. Pi inside T3 Code is off on a seat.
+  Paying per token instead is a choice you make for one session:
+  `blast --pay-as-you-go`. The stored `pay_as_you_go_fallback` does not count
+  here: it is for an account without a seat.
+
 ### Your own Claude login and your seat
 
-With a seat and a Claude login of your own on this machine (a subscription or
-an Anthropic key), `blast run claude` starts Claude Code on your own Claude
-account with your seat's models added to `/model`. A Claude model runs on your
+A seat session runs on the seat only, also when Claude Code is signed in on
+this machine. To add your own Claude login (a subscription or an Anthropic
+key) next to your seat, start with `BLAST_OWN_LOGIN=1`:
+
+```sh
+BLAST_OWN_LOGIN=1 blast run claude
+```
+
+Claude Code then starts on your own Claude account with your seat's models
+added to `/model`. A Claude model runs on your
 Claude account, a seat model on your seat. When your Claude usage limit is
 reached, the session goes on on your seat's fast lane until the limit resets,
 and the status line says which lane you are on.
@@ -197,7 +246,7 @@ and the status line says which lane you are on.
 A relay on `127.0.0.1` sends each request to one of the two: your Claude login
 never goes to HostYourAI, and your HostYourAI key never goes to Anthropic. It
 only takes connections from your own user that carry the session's relay
-header. `BLAST_OWN_LOGIN=0` keeps a session on the seat only.
+header. Without `BLAST_OWN_LOGIN=1` the session is on the seat only.
 
 <!-- blast-unlimited -->
 ## Pay as you go
@@ -228,9 +277,20 @@ cd your-project
 blast
 ```
 
-`blast` on its own is short for `blast code`, and `blast -c` continues the
-last session. It starts your default agent: OpenCode, unless you set another
-(`blast config set agent claude`).
+The first time, without a key, `blast` opens the browser to sign you in at
+HostYourAI, stores the key (named "blast on <your machine>") and starts. In a
+pipe or a script it says to run `blast login` instead. The agent is the one you
+chose (`blast config set agent claude`), else the first one installed of
+Claude Code, Codex, OpenCode, Pi, Hermes and T3 Code; with none installed, one
+line says how to get one. `blast run <agent>` names one (agy cannot carry a
+seat yet: it starts there only pay as you go), and `blast -c` continues the
+last session (in Codex: `codex resume --last`). Without a seat nothing starts:
+an account with no credit gets one line from HostYourAI on how to get a seat,
+one with credits the line on how to start pay as you go on purpose.
+
+`blast help` puts the start first; keys (`blast login --key`), routers,
+`--pay-as-you-go`, your own Claude login next to your seat
+(`BLAST_OWN_LOGIN=1`) and your own endpoint are under Advanced.
 
 `blast code` reads the live model list, writes the agent configuration, prints
 one line that says which model it starts on and why, and opens the agent in the
@@ -584,6 +644,36 @@ in passing (no answer, a 502, 503 or 504) is asked again up to three times in a
 row. With `--json`, stdout carries JSON only. The same answer is the MCP tool
 `control_capacity` (`blast mcp`) and `GET /api/usage/capacity/now` on the router.
 
+## Your own endpoint
+
+blast also starts an agent on an OpenAI-compatible endpoint of your own, a
+local [Ollama](https://ollama.com) for one:
+
+```sh
+blast login --endpoint http://localhost:11434    # or -e; /v1 is added for you
+blast
+```
+
+`login --endpoint` asks for the endpoint's key (on this machine you can press
+Enter for none), checks that `GET /v1/models` lists a chat model, and keeps
+the key for that endpoint only: in the macOS keychain, else in
+`~/.config/hyai/endpoints.json` (readable only by you). Your HostYourAI key is
+never sent there, and a HostYourAI key is refused as an endpoint key. A
+session on the endpoint has no seat and no telemetry, and asks HostYourAI
+nothing. OpenCode, Pi and Hermes speak the OpenAI API; Claude Code needs
+`/v1/messages` and Codex `/v1/responses` on the endpoint as well (Ollama has
+both). T3 Code and agy do not run on an endpoint. An address that is not on
+this machine has to be `https://`.
+
+`blast login` without flags signs in at HostYourAI again and stops using the
+endpoint, and so does `blast login --use <number or name>`; `HYAI_BASE_URL` in
+your shell wins over it. `blast logout` on the endpoint signs out there. A
+session on the endpoint starts from a clean environment: no router variables,
+no telemetry settings, no key of ours; the agent gets the endpoint's key as
+`HYAI_ENDPOINT_KEY`. An `endpoints.json` that cannot be read is never taken as
+empty: the next `login --endpoint` keeps it aside as
+`endpoints.json.broken-<time>` and says so.
+
 ## Shared context for your team
 
 On a team router whose team switched it on (Control: Teams, the team, Limits,
@@ -703,7 +793,10 @@ The settings:
 | `model` | The model `blast code` starts on, for example `zai-org/GLM-5.3`, or `hyai/auto` to let the router pick per request | your seat's model, else the best warm model |
 | `small_model` | The model the agent uses for small jobs such as session titles | a fast model from the small model list |
 | `base_url` | The router address (endpoint) blast and the agent talk to. Your key is sent here | `https://hostyourai.com/api/v1` |
-| `agent` | The agent blast starts: `opencode`, `codex`, `claude`, `pi`, `hermes` or `t3` | `opencode` |
+| `agent` | The agent blast starts: `opencode`, `codex`, `claude`, `pi`, `hermes`, `t3` or `agy` | the first one installed (`opencode` under the name hyai) |
+| `pay_as_you_go_fallback` | `on` lets a session start pay as you go under blast on an account without a seat. Never when the seat cannot be looked up, when Blast does not answer for the key, or for a seat holder (agy and T3 Code's app providers included): that takes `--pay-as-you-go` | `off`: the session stops and says why |
+| `tool_budget` | Caps what a tool hands back to the model: Bash output 12000 characters and MCP output 8000 tokens in Claude Code, 4000 tokens in Codex, 1000 lines or 16 KB in OpenCode 2 | on for Blast seat sessions only, while it is measured |
+| `endpoint` | An OpenAI-compatible endpoint of your own; set it with `blast login --endpoint <url>` | none |
 | `telemetry` | What the agent did, reported to the router (see "Trust and security") | `on` |
 
 ```sh
@@ -712,6 +805,14 @@ blast config unset base_url                                   # back to the defa
 blast config get base_url                                     # one value, for scripts
 HYAI_BASE_URL=https://acme.route.hostyourai.com blast         # this session only
 ```
+
+Every launch keeps a value you set yourself, in your shell or in the agent's
+own settings, and says what it set in one line at the start. Claude Code on
+the router starts with its gateway hint headers on and its attribution header
+off, so the router can tell the kinds of work apart and reuse your cached
+prompt (your own Claude traffic on both lanes keeps its attribution). On a
+Blast seat Claude Code waits up to 15 minutes for a busy seat instead of
+dropping the turn, and OpenCode 2 compacts before the next turn.
 
 `base_url` takes the same address forms as `blast login --router`: the root of
 a router, its `/v1` address or its `/ui` page. It must be `https://` (plain

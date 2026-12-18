@@ -137,7 +137,9 @@ test('prepareLaunch writes the config to the per-user cache and passes the key t
     assert.equal(launch.command, '/bin/agent');
     assert.deepEqual(launch.args, ['run', '--model', 'x', 'fix the bug']);
     assert.equal(launch.env.HYAI_API_KEY, FAKE_KEY);
-    assert.equal(launch.env.OPENCODE_CONFIG, path.join(cacheDir, 'opencode', 'opencode.json'));
+    // A file of this launch's own (launch-files.js), in the per-user cache.
+    assert.equal(path.dirname(launch.env.OPENCODE_CONFIG), path.join(cacheDir, 'opencode'));
+    assert.match(path.basename(launch.env.OPENCODE_CONFIG), new RegExp(`^opencode-launch-${process.pid}-[0-9a-f]{8}\\.json$`));
     assert.equal(launch.notes.length, 1, 'says that an existing OPENCODE_CONFIG is replaced');
     assert.ok(!launch.args.join(' ').includes(FAKE_KEY));
 
@@ -155,8 +157,9 @@ test('OpenCode starts in the HostYourAI look: our logo and theme through a tui c
   try {
     const cacheDir = path.join(env.HOME, '.cache', 'hyai');
     const launch = opencode.prepareLaunch({ bin: '/bin/agent', config: build(), key: FAKE_KEY, env, cacheDir });
-    const file = path.join(cacheDir, 'opencode', 'tui.json');
-    assert.equal(launch.env.OPENCODE_TUI_CONFIG, file);
+    const file = launch.env.OPENCODE_TUI_CONFIG;
+    assert.equal(path.dirname(file), path.join(cacheDir, 'opencode'));
+    assert.match(path.basename(file), /^tui-launch-\d+-[0-9a-f]{8}\.json$/);
     const tui = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.equal(tui.theme, 'hostyourai');
     assert.equal(tui.plugin.length, 1);
@@ -179,8 +182,8 @@ test('a theme the user set in OpenCode stays theirs; their own OPENCODE_TUI_CONF
     const cacheDir = path.join(env.HOME, '.cache', 'hyai');
     fs.mkdirSync(path.join(env.HOME, '.config', 'opencode'), { recursive: true });
     fs.writeFileSync(path.join(env.HOME, '.config', 'opencode', 'tui.json'), '{ "theme": "tokyonight" }');
-    opencode.prepareLaunch({ bin: '/bin/agent', config: build(), key: FAKE_KEY, env, cacheDir });
-    const tui = JSON.parse(fs.readFileSync(path.join(cacheDir, 'opencode', 'tui.json'), 'utf8'));
+    const mine = opencode.prepareLaunch({ bin: '/bin/agent', config: build(), key: FAKE_KEY, env, cacheDir });
+    const tui = JSON.parse(fs.readFileSync(mine.env.OPENCODE_TUI_CONFIG, 'utf8'));
     assert.equal(tui.theme, undefined);
     assert.equal(tui.plugin.length, 1, 'the logo still comes');
 
@@ -283,7 +286,9 @@ test('the Claude Code adapter points the agent at the router through the environ
   assert.equal(launch.env.ANTHROPIC_API_KEY, undefined);
   assert.equal(launch.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, '1');
   assert.equal(launch.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS, '131072');
-  assert.equal(launch.notes.length, 1);
+  // The ANTHROPIC_API_KEY note, and the launch profile's (launch-profile.test.js, 17 Dec 2026).
+  assert.equal(launch.notes.length, 2);
+  assert.match(launch.notes[1], /^launch profile:/);
 });
 
 test('Claude Code on the team models: sonnet, opus and Default name team rows, never a Claude model', () => {

@@ -485,6 +485,38 @@ test('mergeAppProviders: two HostYourAI instances, the user\'s own instances and
   assert.deepEqual(out.providerModelPreferences[APP_INSTANCES.codex].hiddenModels, ['gpt-6-astra']);
 });
 
+// Review of 17 Dec 2026: the environment of hyai's instance in the app is merged by name, not
+// replaced. A launch profile value the person set there stays (CLAUDE_CODE_ATTRIBUTION_HEADER=1),
+// an entry of their own stays, hyai's own names follow the launch, and a stale one of hyai's goes.
+test('mergeAppProviders: the instance environment is merged by name, the person\'s values and entries kept', () => {
+  const current = {
+    providerInstances: {
+      [APP_INSTANCES.claude]: {
+        driver: 'claudeAgent',
+        environment: [
+          { name: 'ANTHROPIC_BASE_URL', value: 'https://old', sensitive: false },
+          { name: 'ANTHROPIC_MODEL', value: 'stale', sensitive: false },
+          { name: 'CLAUDE_CODE_ATTRIBUTION_HEADER', value: '1', sensitive: false },
+          { name: 'MY_PROXY', value: 'http://proxy.example', sensitive: false },
+        ],
+      },
+    },
+  };
+  const out = mergeAppProviders(current, {
+    claudeEnv: [
+      { name: 'ANTHROPIC_BASE_URL', value: 'https://r', sensitive: false },
+      { name: 'CLAUDE_CODE_ATTRIBUTION_HEADER', value: '0', sensitive: false },
+      { name: 'CLAUDE_CODE_GATEWAY_HINT_HEADERS', value: '1', sensitive: false },
+    ],
+  });
+  assert.deepEqual(out.providerInstances[APP_INSTANCES.claude].environment, [
+    { name: 'ANTHROPIC_BASE_URL', value: 'https://r', sensitive: false },
+    { name: 'CLAUDE_CODE_ATTRIBUTION_HEADER', value: '1', sensitive: false },
+    { name: 'CLAUDE_CODE_GATEWAY_HINT_HEADERS', value: '1', sensitive: false },
+    { name: 'MY_PROXY', value: 'http://proxy.example', sensitive: false },
+  ]);
+});
+
 test('hyai run t3 with the app: asks, adds HostYourAI to the app\'s own settings, opens the app, starts no server', async () => {
   const router = await mockRouter();
   const app = path.join(tempEnv().HOME, 'T3 Code.app');
@@ -569,10 +601,13 @@ test('hyai run t3 with a Blast seat: Claude Code, Codex and OpenCode inside T3 a
     const e = calls[0].options.env;
     const session = e.HYAI_BLAST_SESSION;
     assert.match(session, /^[0-9a-f-]{36}$/);
-    assert.equal(e.ANTHROPIC_CUSTOM_HEADERS, `x-blast-session: ${session}`);
+    const machine = e.HYAI_BLAST_MACHINE;
+    assert.match(machine, /^[0-9a-f]{32}$/, 'this install\'s id goes with the session (machine.js)');
+    assert.equal(e.ANTHROPIC_CUSTOM_HEADERS, `x-blast-session: ${session}\nx-blast-machine: ${machine}`);
     assert.ok(tokenize(e.T3CODE_CODEX_LAUNCH_ARGS).includes(`model_providers.hostyourai.http_headers.x-blast-session="${session}"`), e.T3CODE_CODEX_LAUNCH_ARGS);
+    assert.ok(tokenize(e.T3CODE_CODEX_LAUNCH_ARGS).includes(`model_providers.hostyourai.http_headers.x-blast-machine="${machine}"`), e.T3CODE_CODEX_LAUNCH_ARGS);
     const oc = JSON.parse(fs.readFileSync(e.OPENCODE_CONFIG, 'utf8'));
-    assert.deepEqual(oc.provider.hostyourai.options.headers, { 'x-blast-session': '{env:HYAI_BLAST_SESSION}' });
+    assert.deepEqual(oc.provider.hostyourai.options.headers, { 'x-blast-session': '{env:HYAI_BLAST_SESSION}', 'x-blast-machine': '{env:HYAI_BLAST_MACHINE}' });
     assert.match(err.text(), /hyai code: Blast: seat \(DeepSeek Flash\): deepseek-ai\/DeepSeek-V4\.1-Flash runs on a seat in this session, prepaid/);
     const end = router.seen.find((r) => r.method === 'POST' && r.url === '/api/v1/blast/runs/end');
     assert.equal(end && end.session, session);
@@ -587,12 +622,17 @@ test('hyai run t3 with a Blast seat: Claude Code, Codex and OpenCode inside T3 a
 const SEAT_ONLY = 'moonshotai/Kimi-K3'; // in the fixture: dedicated only, never usable per token
 const seatOn = (model) => ({ id: 8, tier: { id: 'kimi', name: 'Kimi' }, status: 'active', models: [model], agents_at_once: 1, in_session: false, cancel_at_period_end: false, allowance: null });
 
-test('hyai run t3 with a Blast seat: Pi inside T3 gets no session, so no model that only the seat makes usable, and one line says so', async () => {
-  // No machine of their own on the list (that would come before the seat): the session starts on the seat.
+// Pi inside T3 cannot carry the seat (its settings outlive the launch), so on a seat it is off,
+// with or without the stored opt-in (18 Dec 2026: on a seat every request runs on the seat's
+// model; the opt-in only counts where there is no seat). Without it Pi gets no router key at all
+// (pay-consent.test.js); --pay-as-you-go runs the whole T3 session pay as you go.
+test('hyai run t3 with a Blast seat and the stored opt-in: Pi inside T3 is off, so no model and no key reach it, and one line says so', async () => {
+  // No machine of their own on the list: the session starts on the seat.
   const rows = fixtureRows().filter((r) => r.owned !== true);
   const router = await mockRouter({ rows, blast: { kind: 'payg', models: [SEAT_ONLY], seats: [seatOn(SEAT_ONLY)] } });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: FAKE_KEY, HYAI_TELEMETRY: 'off' });
   try {
+    setSetting('pay_as_you_go_fallback', 'on', env);
     env.HYAI_AGENT_BIN = fakeT3(env);
     fakeAgent(env, 'pi');
     // A default from before the seat, on a model that is paid per token.
@@ -604,14 +644,12 @@ test('hyai run t3 with a Blast seat: Pi inside T3 gets no session, so no model t
     assert.equal(await run(['t3', '--port', '4000'], { env, err, spawnImpl }), 0);
     assert.deepEqual(settingsOf(env).defaultModelSelection, { instanceId: 'claudeAgent', model: SEAT_ONLY }, 'T3 starts on the seat, like every agent');
     const e = calls[0].options.env;
-    for (const name of ['models.json', 'settings.json']) {
-      const text = fs.readFileSync(path.join(e.PI_CODING_AGENT_DIR, name), 'utf8');
-      assert.ok(!text.includes(SEAT_ONLY), `${name} offers the seat's model without a session`);
-      assert.ok(!text.includes('x-blast-session'), `${name} outlives the launch`);
-    }
+    // An empty agent directory of this session (second read of 18 Dec 2026): no key, no provider of the person's own.
+    assert.match(String(e.PI_CODING_AGENT_DIR), /pi-off-/, 'Pi gets no agent directory with a key');
+    assert.ok(!JSON.stringify(e).includes(FAKE_KEY), 'the router key is the seat relay\'s alone');
     // The three that do name the session offer the seat's model.
     assert.ok(fs.readFileSync(e.OPENCODE_CONFIG, 'utf8').includes(SEAT_ONLY));
-    assert.match(err.text(), /hyai code: Pi inside T3 does not run on your Blast seat \(its settings outlive this session\): its models are pay as you go\. Pi on your seat: hyai run pi/);
+    assert.match(err.text(), /hyai code: Pi inside T3 is off in this session: it cannot carry your Blast seat/);
   } finally {
     cleanup(env);
     await router.close();
@@ -619,13 +657,14 @@ test('hyai run t3 with a Blast seat: Pi inside T3 gets no session, so no model t
 });
 
 // What a session on a seat lists (15 Dec 2026): the seat's model only, in the agents that run on
-// the seat. Pi inside T3 names no session, so it keeps what is paid per token.
-test('hyai run t3 with a Blast seat: Claude Code, Codex and OpenCode list the seat\'s model only, Pi keeps the pay as you go list', async () => {
+// the seat. Pi inside T3 is off on a seat (18 Dec 2026).
+test('hyai run t3 with a Blast seat and the stored opt-in: Claude Code, Codex and OpenCode list the seat\'s model only, Pi is off', async () => {
   const rows = fixtureRows().filter((r) => r.owned !== true);
   const WARM = 'deepseek-ai/DeepSeek-V4.1-Flash';
   const router = await mockRouter({ rows, blast: { kind: 'payg', models: [WARM], seats: [seatOn(WARM)] } });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: FAKE_KEY, HYAI_TELEMETRY: 'off' });
   try {
+    setSetting('pay_as_you_go_fallback', 'on', env);
     env.HYAI_AGENT_BIN = fakeT3(env);
     fakeAgent(env, 'pi');
     const { calls, spawnImpl } = fakeSpawn();
@@ -636,8 +675,8 @@ test('hyai run t3 with a Blast seat: Claude Code, Codex and OpenCode list the se
     for (const instance of ['claudeAgent', 'codex']) {
       assert.deepEqual(settingsOf(env).providerInstances[instance].config.customModels.map((m) => m.slug), [WARM], instance);
     }
-    const pi = fs.readFileSync(path.join(e.PI_CODING_AGENT_DIR, 'models.json'), 'utf8');
-    assert.ok(pi.includes('Qwen/Qwen3.8-27B') && pi.includes('hyai/auto'), 'Pi names no session: its list is what is paid per token');
+    // An empty agent directory of this session (second read of 18 Dec 2026): no key, no provider of the person's own.
+    assert.match(String(e.PI_CODING_AGENT_DIR), /pi-off-/, 'Pi gets no agent directory with a key');
     assert.match(err.text(), /This session lists that model only\. Every model, pay as you go from your credits: hyai run t3 --pay-as-you-go$/m);
   } finally {
     cleanup(env);
@@ -645,26 +684,26 @@ test('hyai run t3 with a Blast seat: Claude Code, Codex and OpenCode list the se
   }
 });
 
-test('hyai run t3 with the app and a Blast seat: the app keeps its providers after this launch, so they get no session and no seat model', async () => {
+// The stored opt-in (pay_as_you_go_fallback) is for no seat, not for a seat holder's app (second
+// read of 18 Dec 2026): with it the app gets no providers paid per token either, and the session
+// runs on the seat as an environment the app shows (seat-lookup.test.js has it without the opt-in).
+test('hyai run t3 with the app, a Blast seat and the stored opt-in: the app gets no providers paid per token, the session runs on the seat', async () => {
   const router = await mockRouter({ blast: { kind: 'payg', models: [SEAT_ONLY], seats: [seatOn(SEAT_ONLY)] } });
   const app = path.join(tempEnv().HOME, 'T3 Code.app');
   fs.mkdirSync(app, { recursive: true });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: FAKE_KEY, HYAI_T3_APP: app, HYAI_TELEMETRY: 'off' });
   const file = path.join(env.HOME, '.t3', 'userdata', 'settings.json');
   try {
+    setSetting('pay_as_you_go_fallback', 'on', env);
     env.HYAI_AGENT_BIN = fakeT3(env);
     fakeAgent(env, 'pi');
     const { calls, spawnImpl } = fakeSpawn();
     const err = sink();
-    assert.equal(await run(['t3'], { env, err, spawnImpl, input: ttyInput(''), appRunImpl: async () => ({ status: 0, stdout: '' }) }), 0);
-    assert.equal(calls.length, 0, 'no T3 server of hyai\'s own');
-    for (const stored of allFiles(env.HOME).filter((f) => !f.path.includes('agents'))) {
-      assert.ok(!stored.content.includes('x-blast-session'), `${stored.path} keeps a session's name`);
-      assert.ok(!stored.content.includes(SEAT_ONLY), `${stored.path} offers the seat's model without a session`);
-    }
-    assert.ok(fs.readFileSync(file, 'utf8').includes('hyai/auto'), 'the models that are usable per token are there');
-    assert.match(err.text(), /hyai code: Blast: T3 Code keeps these providers after this session, so they do not run on your seat: models there are pay as you go\. T3 on your seat: hyai run t3 serve/);
-    assert.ok(!router.seen.some((r) => r.method === 'POST'), 'no seat was held, so none is given back');
+    assert.equal(await run(['t3'], { env, err, spawnImpl, input: ttyInput(''), desktopImpl: async () => true, appRunImpl: async () => ({ status: 0, stdout: '' }) }), 0);
+    assert.equal(calls.length, 1, 'the T3 server of this session runs here, on the seat');
+    assert.ok(!fs.existsSync(file), 'the app got no providers');
+    assert.ok(!JSON.stringify(calls[0].options.env).includes(FAKE_KEY), 'the router key stays with the seat relay');
+    assert.match(err.text(), /so this session runs on your seat as an environment in the app instead\. Providers in the app, pay as you go: hyai run t3 --pay-as-you-go$/m);
   } finally {
     await router.close();
     cleanup(env);
@@ -716,12 +755,14 @@ test('T3 with a Blast seat: a default model hyai wrote before the seat moves to 
   // The person set another model in hyai (main is theirs, not the seat's): nothing moves.
   const theirs = mergeSettings(before, { modes, models: rows, main: second, small: second, prepaid: [first] });
   assert.equal(theirs.defaultModelSelection.model, second);
-  // OpenCode inside T3 names the session too, so a default there moves as well; Pi's does not
-  // (Pi inside T3 is pay as you go: it gets no seat model).
+  // OpenCode inside T3 names the session too, so a default there moves as well. Pi's stays only
+  // when Pi runs in this launch (the stored opt-in: pay as you go, review of 17 Dec 2026);
+  // without it Pi is off and its default moves to the seat like the others.
   const onOpenCode = mergeSettings({ defaultModelSelection: { instanceId: 'opencode', model: second } }, { modes, models: rows, main: first, small: first, prepaid: [first] });
   assert.deepEqual(onOpenCode.defaultModelSelection, { instanceId: 'claudeAgent', model: first });
   const onPi = { defaultModelSelection: { instanceId: 'pi', model: second } };
-  assert.deepEqual(mergeSettings(onPi, { modes, models: rows, main: first, small: first, prepaid: [first] }).defaultModelSelection, onPi.defaultModelSelection);
+  assert.deepEqual(mergeSettings(onPi, { modes, models: rows, main: first, small: first, prepaid: [first], pi: true }).defaultModelSelection, onPi.defaultModelSelection);
+  assert.deepEqual(mergeSettings(onPi, { modes, models: rows, main: first, small: first, prepaid: [first] }).defaultModelSelection, { instanceId: 'claudeAgent', model: first });
   // A default on the own login of an agent is not the router's to move.
   const own = { defaultModelSelection: { instanceId: 'codex', model: 'gpt-6-luna' } };
   assert.deepEqual(mergeSettings(own, { modes: { claude: 'router', codex: 'seat' }, models: rows, main: first, small: first, prepaid: [first] }).defaultModelSelection, own.defaultModelSelection);

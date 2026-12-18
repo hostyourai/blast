@@ -58,15 +58,18 @@ test('what the person is told at the start: which models run on a seat, what is 
   const notes = seatNotes([seat(), seat({ id: 12, tier: { id: 'kimi', name: 'Kimi' }, models: ['moonshotai/Kimi-K3'] })], { timeZone: 'UTC' });
   assert.deepEqual(notes, ['Blast: 2 seats (DeepSeek Flash, Kimi): deepseek-ai/DeepSeek-V4.1-Flash-1017, moonshotai/Kimi-K3 run on a seat in this session, prepaid. Any other model is pay as you go from your credits.']);
 
+  // Blast is unlimited (17 Dec 2026): an allowance that is used up gets no slow lane text; the
+  // router's figures still show, and a busy box is the busy line (busy-line.test.js).
   const slow = seatNotes([seat({ allowance: { used_tokens: 100_000_000, limit_tokens: 100_000_000, exhausted: true, resets_at: '2026-12-21T14:00:00Z' } })], { timeZone: 'UTC' });
   assert.match(slow[0], /^Blast: seat \(DeepSeek Flash\)/);
-  assert.match(slow[0], /slow lane until Mon 21 Dec 14:00/);
+  assert.doesNotMatch(slow[0], /slow lane|pause/);
   assert.deepEqual(seatNotes([]), []);
   assert.ok(!/undefined|NaN|null/.test(seatNotes([seat({ allowance: null, tier: 'dsflash' })]).join(' ')));
 });
 
-// A seat is paid for already, like a machine of your own: a session starts on it unless the
-// person chose a model themselves. Otherwise a seat holder pays per token without noticing.
+// A seat is paid for already: a session starts on it. Since 18 Dec 2026 strictly: on a seat every
+// request runs on the seat's model, so a saved model outside it stops the launch, also with the
+// stored opt-in, and a machine of their own is no part of the session.
 test('a session starts on the seat\'s model, unless the person set a model or runs a machine of their own', () => {
   const shared = fixtureRows().filter((r) => !r.id.startsWith('acme/'));
   const FIXTURE_FLASH = 'deepseek-ai/DeepSeek-V4.1-Flash';
@@ -79,12 +82,14 @@ test('a session starts on the seat\'s model, unless the person set a model or ru
   assert.equal(started.note, null);
   assert.equal(started.plan.models, before.models, 'the list itself is the router\'s');
 
-  // Their own setting wins, for the main and for the small model.
-  const set = { model: 'mistral-small-3.2-24b-instruct-2506' };
-  assert.equal(startOnSeat(chooseForSession(shared, set), mine, set).plan.main.id, 'mistral-small-3.2-24b-instruct-2506');
-  const smallSet = { small_model: 'mistral-small-3.2-24b-instruct-2506' };
-  const keptSmall = startOnSeat(chooseForSession(shared, smallSet), mine, smallSet).plan;
-  assert.deepEqual([keptSmall.main.id, keptSmall.small.id], [FIXTURE_FLASH, 'mistral-small-3.2-24b-instruct-2506']);
+  // Their own setting outside the seat stops the launch, for the main and for the small model,
+  // with or without the stored opt-in.
+  for (const extra of [{}, { pay_as_you_go_fallback: 'on' }]) {
+    const set = { model: 'mistral-small-3.2-24b-instruct-2506', ...extra };
+    assert.match(startOnSeat(chooseForSession(shared, set), mine, set).stop, /^Your saved model \(mistral-small-3\.2-24b-instruct-2506\) is not on your Blast seat \(deepseek-ai\/DeepSeek-V4\.1-Flash\), so nothing started: on a seat every request runs on the seat's model\. On the seat: hyai config unset model\.$/);
+    const smallSet = { small_model: 'mistral-small-3.2-24b-instruct-2506', ...extra };
+    assert.match(startOnSeat(chooseForSession(shared, smallSet), mine, smallSet).stop, /^Your saved small model .+ On the seat: hyai config unset small_model\.$/);
+  }
   // Their setting is the seat's model: it says so, and the small model follows it onto the seat.
   const same = { model: FIXTURE_FLASH };
   const onIt = startOnSeat(chooseForSession(shared, same), mine, same).plan;
@@ -97,14 +102,20 @@ test('a session starts on the seat\'s model, unless the person set a model or ru
   const cold = { model: 'moonshotai/Kimi-K3' };
   assert.equal(startOnSeat(chooseForSession(shared, cold), mine, cold).plan.main.id, FIXTURE_FLASH);
 
-  // A machine of their own stays first, as it was.
+  // A machine of their own is no part of a seat session: the main and the small model are the seat's.
   const owned = chooseForSession(fixtureRows(), {});
-  assert.equal(startOnSeat(owned, mine, {}).plan, owned);
+  assert.ok(owned.main.id.startsWith('acme/'), 'without the seat their machine comes first');
+  const onOwn = startOnSeat(owned, mine, {}).plan;
+  assert.deepEqual([onOwn.main.id, onOwn.small.id], [FIXTURE_FLASH, FIXTURE_FLASH]);
 
-  // The seat's model is not on this key's list right now: nothing changes, and one line says so.
-  const away = startOnSeat(before, [seat({ models: ['moonshotai/Kimi-K3'] })], {});
-  assert.equal(away.plan, before);
-  assert.match(away.note, /^Blast: the model of your seat \(moonshotai\/Kimi-K3\) is not on this key's model list right now, so this session starts on .+, pay as you go\.$/);
+  // The seat's model is not on this key's list right now: the launch stops (17 Dec 2026), with or
+  // without the stored opt-in; --pay-as-you-go is the way on without the seat.
+  for (const settings of [{}, { pay_as_you_go_fallback: 'on' }]) {
+    const stopped = startOnSeat(before, [seat({ models: ['moonshotai/Kimi-K3'] })], settings);
+    assert.equal(stopped.plan, before);
+    assert.equal(stopped.retry, true);
+    assert.match(stopped.stop, /^Your Blast seat's model \(moonshotai\/Kimi-K3\) is not on this key's model list right now, so nothing started/);
+  }
 
   // A key that follows its team's route starts on the route; no seat, no change.
   const routed = { ...before, router: { name: 'Engineering' } };
@@ -260,7 +271,8 @@ test('blast is the same program under its second name: what it prints says blast
     'run: blast run hermes --profile hyai --resume latest   (a plain "hermes --resume" starts without the router)',
   );
   // Every command of the program is known to the rule; a longer word is not the command.
-  for (const command of COMMAND_NAMES) assert.equal(as(`Try: hyai ${command}.`), `Try: blast ${command}.`, command);
+  // `code` is the session itself, and under blast that is the one word (see the test on start hints).
+  for (const command of COMMAND_NAMES) assert.equal(as(`Try: hyai ${command}.`), command === 'code' ? 'Try: blast.' : `Try: blast ${command}.`, command);
   assert.equal(as('hyai config-file and hyai runs'), 'hyai config-file and hyai runs');
   // The help page: its title, the bare command, and the columns stay in line. The program in a
   // sentence keeps its first name: blast is hyai's second name, so that is true under both.
@@ -315,13 +327,13 @@ test('a model on the person\'s own provider key is offered, never chosen over th
   const started = startOnSeat(plan, mine, {});
   assert.deepEqual(started.plan.main, { id: 'acme/seat-model', reason: 'your Blast seat, prepaid' });
   assert.equal(started.plan.small.id, 'acme/seat-model');
-  // Asked for by name it is theirs to choose.
+  // Asked for by name on a seat it stops the launch (18 Dec 2026): on a seat every request runs on the seat's model.
   const asked = chooseForSession(withSeatModels([byok], mine), { model: byok.id });
-  assert.equal(startOnSeat(asked, mine, { model: byok.id }).plan.main.id, byok.id);
-  // A machine of their own (no provider key) still comes first.
+  assert.match(startOnSeat(asked, mine, { model: byok.id }).stop, /^Your saved model \(anthropic\/claude-own\) is not on your Blast seat \(acme\/seat-model\), so nothing started/);
+  // A machine of their own (no provider key) is no part of a seat session either.
   const machine = { ...byok, id: 'acme/on-my-box', own_key: false };
   const boxed = chooseForSession(withSeatModels([machine], mine), {});
-  assert.equal(startOnSeat(boxed, mine, {}).plan.main.id, machine.id);
+  assert.equal(startOnSeat(boxed, mine, {}).plan.main.id, 'acme/seat-model');
 });
 
 // A seat does not make a model warm on the shared pool. What a row says about itself stays the
@@ -371,34 +383,31 @@ test('a session on a seat lists the seat\'s model only; without a seat the list 
   assert.deepEqual(listOnSeat(plain, []), { plan: plain, only: false });
   assert.deepEqual(listOnSeat(plain, null), { plan: plain, only: false });
 
-  // A model the person set themselves stays: their setting wins, and it is on the list they chose from.
-  const set = planned(shared, { model: SMALL });
-  assert.equal(set.main.id, SMALL);
-  assert.deepEqual(ids(listOnSeat(set, mine).plan), [WARM, SMALL], 'in the router\'s order');
-  const smallSet = listOnSeat(planned(shared, { small_model: SMALL }), mine).plan;
-  assert.deepEqual([ids(smallSet), smallSet.main.id, smallSet.small.id], [[WARM, SMALL], WARM, SMALL]);
-  // Autopilot only when they set it themselves.
-  const auto = listOnSeat(planned(shared, { model: 'hyai/auto' }), mine).plan;
-  assert.equal(auto.main.id, 'hyai/auto');
-  assert.equal(auto.autopilot.id, 'hyai/auto');
-  assert.ok(ids(auto).includes(WARM) && !ids(auto).includes('Qwen/Qwen3.8-27B'));
+  // Strict since 18 Dec 2026: on a seat every request runs on the seat's model. A saved model or
+  // small model outside it, Autopilot set by hand included, stops the launch (startOnSeat) instead
+  // of widening the list.
+  const stopped = (settings, rows = shared) => startOnSeat(chooseForSession(withSeatModels(rows, mine), settings), mine, settings).stop;
+  assert.match(stopped({ model: SMALL }), /^Your saved model \(mistral-small-3\.2-24b-instruct-2506\) is not on your Blast seat/);
+  assert.match(stopped({ small_model: SMALL }), /^Your saved small model \(mistral-small-3\.2-24b-instruct-2506\) is not on your Blast seat/);
+  assert.match(stopped({ model: 'hyai/auto' }), /^Your saved model \(hyai\/auto\) is not on your Blast seat/);
+  // Their setting on the seat is theirs.
+  assert.deepEqual(planned(shared, { model: WARM }).main, { id: WARM, reason: 'your setting, on your Blast seat, prepaid' });
 
-  // A machine of their own is paid for already, like the seat: every one of them stays.
+  // A machine of their own is no part of a seat session: it starts on the seat, the list is the seat's.
   const second = { id: 'acme/second-box', available: true, owned: true, supports_tools: true };
   const boxes = listOnSeat(planned([...fixtureRows(), second]), mine).plan;
-  assert.equal(boxes.main.id, 'acme/custom-coder-7b', 'the session starts on it, as it did');
-  assert.deepEqual(ids(boxes).filter((id) => id.startsWith('acme/')), ['acme/custom-coder-7b', 'acme/second-box']);
-  assert.ok(ids(boxes).includes(WARM) && !ids(boxes).includes('Qwen/Qwen3.8-27B'));
-  // A model on their own provider key is billed by that provider: not on the list unless they set it.
+  assert.equal(boxes.main.id, WARM, 'the session starts on the seat');
+  assert.deepEqual(ids(boxes), [WARM]);
+  // A model on their own provider key: not on the list, and saved as their model it stops the launch.
   const byok = { id: 'anthropic/claude-own', available: true, supports_tools: true, owned: true, own_key: true };
   assert.deepEqual(ids(listOnSeat(planned([...shared, byok]), mine).plan), [WARM]);
-  assert.deepEqual(ids(listOnSeat(planned([...shared, byok], { model: byok.id }), mine).plan).sort(), [WARM, SMALL, byok.id].sort(), 'their setting, and the small model that goes with it');
+  assert.match(stopped({ model: byok.id }, [...shared, byok]), /^Your saved model \(anthropic\/claude-own\) is not on your Blast seat/);
 
   // Several seats: every seat's model. A model only the seat's cluster serves is listed like any other.
   const two = [seat({ models: ['moonshotai/Kimi-K3'] }), seat({ id: 12, models: [WARM] })];
   assert.deepEqual(ids(listOnSeat(planned(shared, {}, two), two).plan).sort(), ['moonshotai/Kimi-K3', WARM].sort());
 
-  // The seat's model is not on this key's list: the session is pay as you go (startOnSeat says so), on the whole list.
+  // The seat's model is not on this key's list: nothing is narrowed (startOnSeat stops that launch).
   assert.deepEqual(listOnSeat(plain, [seat({ models: ['moonshotai/Kimi-K3'] })]), { plan: plain, only: false });
   // A key that follows its team's route: the route decides, nothing is narrowed.
   const routed = { ...started, router: { name: 'Engineering' } };
@@ -425,4 +434,38 @@ test('--pay-as-you-go is hyai\'s own word: taken out of what the agent gets, and
   assert.deepEqual(takePayAsYouGo(['-p', 'say --pay-as-you-go']), { args: ['-p', 'say --pay-as-you-go'], payAsYouGo: false });
   assert.deepEqual(takePayAsYouGo(['--', '--pay-as-you-go']), { args: ['--', '--pay-as-you-go'], payAsYouGo: false }, 'after -- everything is the agent\'s');
   assert.deepEqual(takePayAsYouGo([]), { args: [], payAsYouGo: false });
+});
+
+// The one command is `blast` (lead, 17 Dec 2026, from the local end-to-end run): under blast every
+// hint to start a session says `blast`, never "blast code"; `blast run <agent>` picks one. A line's
+// label ("blast code: ...") and a command with options stay as they are. hyai keeps `hyai code`.
+test('under blast a hint to start says blast, not blast code; hyai keeps hyai code', async () => {
+  const as = (text) => renameText(text, 'blast', COMMAND_NAMES);
+  assert.equal(as('3 models are usable right now. Start with: hyai code'), '3 models are usable right now. Start with: blast');
+  assert.equal(as('12 usable models, hyai code would start on hyai/auto (Autopilot)'), '12 usable models, blast would start on hyai/auto (Autopilot)');
+  assert.equal(as('Run `hyai code`.'), 'Run `blast`.');
+  assert.equal(as('Kimi  moonshotai/Kimi-K3  (not offered in hyai code)'), 'Kimi  moonshotai/Kimi-K3  (not offered in blast)');
+  assert.equal(as('hyai code: OpenCode on model x.'), 'blast code: OpenCode on model x.', 'a label stays');
+  assert.equal(as('Try: hyai code --model a/b'), 'Try: blast code --model a/b', 'with options the command stays whole');
+  assert.equal(as('hyai run codex -m <model>'), 'blast run codex -m <model>');
+  assert.equal(renameText('Start with: hyai code', 'hyai', COMMAND_NAMES), 'Start with: hyai code');
+
+  // End to end: a sign-in and doctor under blast never print "blast code" outside a label.
+  const { FAKE_KEY, cleanup, mockRouter, tempEnv } = await import('./helpers.js');
+  const router = await mockRouter();
+  const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_TELEMETRY: 'off' });
+  try {
+    const out = sink();
+    assert.equal(await main(['login', '--key'], { program: 'blast', env, out, err: sink(), ask: async () => FAKE_KEY, interactive: false }), 0);
+    assert.match(out.text(), /Start with: blast$/m);
+    const doctor = sink();
+    await main(['doctor'], { program: 'blast', env, out: doctor, err: doctor }).catch(() => 1);
+    for (const text of [out.text(), doctor.text()]) assert.doesNotMatch(text, /blast code(?!:)/, text);
+    const plain = sink();
+    assert.equal(await main(['login', '--key'], { program: 'hyai', env, out: plain, err: sink(), ask: async () => FAKE_KEY, interactive: false }), 0);
+    assert.match(plain.text(), /Start with: hyai code$/m);
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
 });

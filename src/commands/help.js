@@ -82,8 +82,7 @@ function blastSections() {
       ['blast -c', 'continue the last session'],
       ['blast login', 'sign in in the browser, once'],
     ] },
-    { title: 'Agents', rows: agents.map((id) => [`blast run ${id}`, `the same in ${getAdapter(id).displayName}`]),
-      note: 'Add --pay-as-you-go: every model, from your credits, not your seat.' },
+    { title: 'Agents', rows: agents.map((id) => [`blast run ${id}`, `the same in ${getAdapter(id).displayName}`]) },
     { title: 'Account', rows: [
       ['blast whoami', 'your account and your Blast seats'],
       ['blast models', 'the models you can use, with prices'],
@@ -93,12 +92,19 @@ function blastSections() {
     { title: 'Advanced', rows: [
       ['blast login --key', 'paste a key instead of the browser sign-in'],
       ['blast login -r <url>', 'sign in at a router of your own'],
+      ['blast login -e <url>', 'your own endpoint, for example a local Ollama'],
       ['blast logout', 'remove the stored key'],
       ['blast setup', 'sign in, check the setup, show what to type'],
       ['blast doctor', 'check the setup'],
       ['blast config', 'your settings (blast help settings: with examples)'],
       ['blast capacity', 'load and speed of your own GPU box now'],
       ['blast mcp', 'connects Claude Code to Control on your router'],
+    ],
+    // Pay as you go is the way around the seat, on purpose (17 Dec 2026): advanced, like a key.
+    // The own Claude login next to the seat is an opt-in too (18 Dec 2026).
+    notes: [
+      'Add --pay-as-you-go: every model, from your credits, not your seat.',
+      'BLAST_OWN_LOGIN=1 blast run claude: your own Claude login next to your seat.',
     ] },
   ];
 }
@@ -115,10 +121,10 @@ export function blastHelp({ color = false, depth = 'truecolor' } = {}) {
     `${accent('blast', color, depth)}${dim(` ${VERSION}, by HostYourAI`)}`,
     'Your coding agent, on open models in Europe.',
   ];
-  for (const { title, rows, note } of blastSections()) {
+  for (const { title, rows, notes = [] } of blastSections()) {
     lines.push('', pink(title));
     for (const [command, what] of rows) lines.push(`  ${command.padEnd(COLUMN)}${dim(what)}`);
-    if (note) lines.push(dim(`  ${note}`));
+    for (const note of notes) lines.push(dim(`  ${note}`));
   }
   return `${lines.join('\n')}\n`;
 }

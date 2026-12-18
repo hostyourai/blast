@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { configDir, configFile } from './paths.js';
 import { UserError } from './errors.js';
-import { normaliseRouterUrl } from './routers.js';
+import { normaliseEndpoint, normaliseRouterUrl } from './routers.js';
 import { collectorUrlProblem } from './telemetry.js';
 
 export const DEFAULT_BASE_URL = 'https://hostyourai.com/api/v1';
@@ -27,7 +27,13 @@ export const SETTING_KEYS = [
   'org',
   'environment',
   'telemetry_url',
+  'pay_as_you_go_fallback',
+  'endpoint',
+  'tool_budget',
 ];
+
+/** The settings that are a switch: on or off, nothing else. */
+const ON_OFF = ['pay_as_you_go_fallback', 'tool_budget'];
 
 /** Old names (0.10, 0.11) and what they mean now; read, never written. */
 export const SETTING_ALIASES = {
@@ -81,6 +87,21 @@ export const SETTING_HELP = {
     'collector of your own, over https; your router key is not sent there.',
     'The signal path (/v1/traces) is added for you.',
   ],
+  pay_as_you_go_fallback: [
+    'Under blast without a Blast seat: on lets a session start pay as you go',
+    'from your credits. Never for a seat holder or a seat that cannot be looked up.',
+    'Off (default): the session stops and says why. --pay-as-you-go does it once.',
+  ],
+  tool_budget: [
+    'Caps on what a tool hands back to the model (Bash output, MCP output, a',
+    'file read): on or off. Unset it is on for Blast seat sessions only, while',
+    'its effect on cost and solved tasks is measured.',
+  ],
+  endpoint: [
+    'An OpenAI-compatible endpoint of your own (a local Ollama, for example):',
+    'sessions start there, with its own key or none on this machine, no seat',
+    'and no telemetry. Set it with hyai login --endpoint <url>; hyai login undoes it.',
+  ],
 };
 
 const DEFAULTS = {
@@ -93,6 +114,9 @@ const DEFAULTS = {
   org: null,
   environment: null,
   telemetry_url: null,
+  pay_as_you_go_fallback: 'off',
+  endpoint: null,
+  tool_budget: null,
 };
 
 /** Reads a whole per-user file (the settings unless another is named). A missing file is an empty object. */
@@ -164,6 +188,15 @@ export function assertSettingKey(key) {
   }
 }
 
+/**
+ * The agent the person chose (hyai config set agent), or null. loadSettings fills in the
+ * default (opencode) for everyone; that is no choice, and blast picks an installed agent then.
+ */
+export function explicitAgent(env = process.env) {
+  const stored = readFile(env);
+  return typeof stored.agent === 'string' && stored.agent.trim() !== '' ? stored.agent.trim() : null;
+}
+
 /** Effective settings: stored values over defaults, HYAI_BASE_URL over both. */
 export function loadSettings(env = process.env) {
   const stored = readFile(env);
@@ -202,6 +235,11 @@ export function setSetting(key, value, env = process.env) {
   let clean = value.trim();
   // The same address forms as hyai login --router: the root or /ui of a router works too.
   if (key === 'base_url') clean = normaliseRouterUrl(clean);
+  if (key === 'endpoint') clean = normaliseEndpoint(clean);
+  if (ON_OFF.includes(key) && !['on', 'off'].includes(clean.toLowerCase())) {
+    throw new UserError(`${key} is on or off.`);
+  }
+  if (ON_OFF.includes(key)) clean = clean.toLowerCase();
   if (key === 'telemetry_url') {
     const problem = collectorUrlProblem(clean);
     if (problem) throw new UserError(`${problem}.`);
@@ -231,8 +269,10 @@ export function normaliseBaseUrl(value) {
   try {
     url = new URL(value);
   } catch {
-    throw new UserError(`base_url "${value}" is not a valid URL.`);
+    // Never the value itself (review of 17 Dec 2026): it can hold a password.
+    throw new UserError('base_url is not a valid URL. For example: https://hostyourai.com/api/v1');
   }
+  if (url.username || url.password) throw new UserError('base_url holds no user or password: the key is stored on its own (hyai login).');
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
     throw new UserError('base_url must start with https:// (http:// is only accepted for localhost).');

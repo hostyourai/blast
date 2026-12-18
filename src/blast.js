@@ -1,5 +1,6 @@
 import { HOSTYOURAI, routerKind } from './routers.js';
 import { cleanRouterText } from './format.js';
+import { signalOf } from './seat-signals.js';
 import { VERSION } from './version.js';
 import { ON_SEAT, isUsableNow } from './models.js';
 
@@ -18,15 +19,36 @@ export const SESSION_ENV = 'HYAI_BLAST_SESSION';
 
 export const PAY_AS_YOU_GO = '--pay-as-you-go';
 
+/** The seat's binding to this install (machine.js): goes with the session's name, never without it. */
+export const MACHINE_HEADER = 'x-blast-machine';
+/** Its name in the child's environment, for OpenCode's shared config file, like SESSION_ENV. */
+export const MACHINE_ENV = 'HYAI_BLAST_MACHINE';
+
+/** The stored opt-in that lets a launch go on pay as you go when its seat cannot carry it. */
+export const FALLBACK_SETTING = 'pay_as_you_go_fallback';
+
+/** Whether the person chose, once and stored, to go on pay as you go when the seat cannot carry a launch. */
+export function fallbackOn(settings) {
+  return Boolean(settings) && String(settings[FALLBACK_SETTING] || '').toLowerCase() === 'on';
+}
+
+/** The command that starts this launch pay as you go on purpose. */
+export function payAsYouGoCommand(agent = null) {
+  return `hyai${agent ? ` run ${agent}` : ''} ${PAY_AS_YOU_GO}`;
+}
+
 const ME_PATH = '/blast/me';
 const END_PATH = '/blast/runs/end';
 
-function headers(key, session) {
+function headers(key, session, machine = null) {
   return {
     Authorization: `Bearer ${key}`,
     Accept: 'application/json',
     'User-Agent': `hyai-code/${VERSION}`,
     ...(session ? { [SESSION_HEADER]: session } : {}),
+    // The install goes with or without a session: the seat lookup names it too, so the router picks
+    // the seat this machine already holds (review of 17 Dec 2026).
+    ...(machine ? { [MACHINE_HEADER]: machine } : {}),
   };
 }
 
@@ -66,28 +88,84 @@ export function sessionFor({ baseUrl, launchId, seats }) {
 }
 
 /**
- * GET {baseUrl}/blast/me: the seats of the key's account. A read, and never a reason not to
- * start: no answer, an older router or Blast switched off there all mean no seats.
+ * Whether a 200 of /blast/me is an answer the CLI knows (review of 17 Dec 2026): a seat key, or an
+ * account that pays per token with a list of seats or none. Anything else (null, an error object,
+ * seats that are no list) is no answer: taken as "no seat" it would start a paid session unasked.
+ */
+export function isSeatAnswer(me) {
+  if (!me || typeof me !== 'object' || Array.isArray(me)) return false;
+  if (me.kind === 'seat') return me.models === undefined || Array.isArray(me.models);
+  if (me.kind === 'payg') return me.seats === undefined || (Array.isArray(me.seats) && me.seats.every((s) => s && typeof s === 'object' && !Array.isArray(s)));
+  return false;
+}
+
+/**
+ * GET {baseUrl}/blast/me for a launch: { ok: true, me, seats } when the router answered, and
+ * { ok: false, reason } when it could not be asked. A lookup that fails is never "no seat"
+ * (review of 17 Dec 2026): a seat holder whose launch went on without the seat
+ * would pay per token without asking for it. Answers that do mean no seat: a 200 the CLI knows
+ * (isSeatAnswer), and a key the router does not take (401: the model list then says why). Blast
+ * not on there (404, 405) is `absent`: no seat for hyai, which pays per token anyway, and a stop
+ * for blast (code.js). Anything else (a 403, a 5xx, no network, a timeout, no JSON, a 200 the CLI
+ * does not know) is asked once more.
+ */
+export async function lookupSeats(baseUrl, key, { fetchImpl = globalThis.fetch, timeoutMs = 4000, attempts = 2, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), retryMs = 500, machine = null } = {}) {
+  if (routerKind(baseUrl) !== HOSTYOURAI) return { ok: true, me: null, seats: [] };
+  let reason = 'no answer';
+  for (let i = 0; i < attempts; i += 1) {
+    if (i > 0) await sleep(retryMs);
+    let res;
+    try {
+      res = await fetchImpl(`${baseUrl}${ME_PATH}`, { method: 'GET', headers: headers(key, null, machine), signal: AbortSignal.timeout(timeoutMs) });
+    } catch (err) {
+      reason = err && err.name === 'TimeoutError' ? 'no answer in time' : (err && err.cause && err.cause.code) || 'no network';
+      continue;
+    }
+    if (res.status === 401) return { ok: true, me: null, seats: [] };
+    if (res.status === 404 || res.status === 405) return { ok: true, me: null, seats: [], absent: true };
+    // The seat runs on another machine (409), or it ended (402): an answer about the seat, never a
+    // failure to retry, and never a reason to go on pay as you go (seat-signals.js).
+    if (res.status === 402 || res.status === 409) {
+      const signal = signalOf(res.status, await res.json().then(cleanRouterText).catch(() => null));
+      if (signal) return { ok: false, stop: signal, reason: `HTTP ${res.status}` };
+    }
+    if (!res.ok) {
+      reason = `HTTP ${res.status}`;
+      continue;
+    }
+    let me;
+    try {
+      // Router text is printed to the terminal: no escape sequences (format.js).
+      me = cleanRouterText(await res.json());
+    } catch {
+      reason = 'an answer that is not JSON';
+      continue;
+    }
+    if (!isSeatAnswer(me)) {
+      reason = 'an answer that names no seat and no account';
+      continue;
+    }
+    return { ok: true, me, seats: seatsOf(me) };
+  }
+  return { ok: false, reason };
+}
+
+/**
+ * The seats for a read outside a launch (whoami, doctor, models, config): one try, and no
+ * answer is no seats there, because nothing is started or paid on it.
  */
 export async function fetchSeats(baseUrl, key, { fetchImpl = globalThis.fetch, timeoutMs = 4000 } = {}) {
-  if (routerKind(baseUrl) !== HOSTYOURAI) return [];
-  try {
-    const res = await fetchImpl(`${baseUrl}${ME_PATH}`, { method: 'GET', headers: headers(key, null), signal: AbortSignal.timeout(timeoutMs) });
-    if (!res.ok) return [];
-    // Router text is printed to the terminal: no escape sequences (format.js).
-    return seatsOf(cleanRouterText(await res.json()));
-  } catch {
-    return [];
-  }
+  const got = await lookupSeats(baseUrl, key, { fetchImpl, timeoutMs, attempts: 1 });
+  return got.ok ? got.seats : [];
 }
 
 /** The launch ended: its session gives the seat back. Best effort; the router lets a silent session go by itself. */
-export async function endSession(baseUrl, key, session, { fetchImpl = globalThis.fetch, timeoutMs = 3000 } = {}) {
+export async function endSession(baseUrl, key, session, { fetchImpl = globalThis.fetch, timeoutMs = 3000, machine = null } = {}) {
   if (!session) return;
   try {
     await fetchImpl(`${baseUrl}${END_PATH}`, {
       method: 'POST',
-      headers: { ...headers(key, session), 'Content-Type': 'application/json' },
+      headers: { ...headers(key, session, machine), 'Content-Type': 'application/json' },
       body: JSON.stringify({ session }),
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -182,33 +260,151 @@ export function withoutSeatOnly(models) {
 }
 
 /**
- * Where a session with a seat starts. A seat is paid for already, like a machine of your own, so
- * its model comes before the shared list: otherwise a seat holder would pay per token without
- * noticing. The person's own setting wins, and so does a machine of their own (as it did).
- * The small model follows the seat too, so a seat alone, without credits, runs a whole session.
+ * Where a session with a seat starts. A seat is paid for already, so its model comes before the
+ * shared list. Since 18 Dec 2026 a seat session is strict: every request runs on the seat's
+ * model (the seat relay, seat-relay.js, sends nothing else), so the session starts on it too.
  *   plan      what planSession chose from the router's list
  *   settings  the person's own settings (`model`, `small_model`)
- * Returns { plan, note }: the same plan when nothing changes, and a line when the seat's model
- * is not on this key's list right now.
+ * Returns { plan, note }: the plan on the seat's model. `stop` says why a seat session cannot
+ * start: the seat names no model or its model is not on this key's list right now (`retry`), or
+ * the person saved a model or small model outside the seat. A machine of their own or the stored
+ * opt-in no longer mix a seat session with other models: pay as you go is --pay-as-you-go, a
+ * launch without the seat.
  */
 export function startOnSeat(plan, seats, settings = {}) {
   const ids = seatModelIds(seats);
-  if (ids.length === 0 || !plan || plan.router || !plan.main) return { plan, note: null };
+  if (!plan || plan.router || !plan.main) return { plan, note: null };
+  const strict = 'on a seat every request runs on the seat\'s model.';
+  // A seat that names no model (review of 17 Dec 2026): nothing could run on it.
+  if (ids.length === 0) {
+    if (!Array.isArray(seats) || seats.length === 0) return { plan, note: null };
+    return { plan, note: null, stop: `Your Blast seat names no model right now, so nothing started: ${strict}`, retry: true };
+  }
   const listed = (plan.models || []).find((m) => ids.some((id) => sameId(id, m.id)));
   if (!listed) {
-    return { plan, note: `Blast: the model of your seat (${ids.join(', ')}) is not on this key's model list right now, so this session starts on ${plan.main.id}, pay as you go.` };
+    return { plan, note: null, stop: `Your Blast seat's model (${ids.join(', ')}) is not on this key's model list right now, so nothing started: ${strict}`, retry: true };
   }
-  const chosen = (plan.models || []).find((m) => sameId(m.id, plan.main.id));
+  const covered = (id) => ids.some((s) => sameId(s, id));
   const ownSetting = Boolean(settings.model) && sameId(settings.model, plan.main.id);
-  // Already the seat's model (their setting, or the best of the list): only the small model and the reason follow.
-  const onSeat = ids.some((id) => sameId(id, plan.main.id));
-  // A machine of their own comes first, as without a seat. A model on their own provider key
-  // (own_key) is offered and never chosen for them (models.js), so it does not come before the seat.
-  const ownMachine = Boolean(chosen) && chosen.owned === true && chosen.own_key !== true;
-  if (!onSeat && (ownSetting || ownMachine)) return { plan, note: null };
-  const main = { id: onSeat ? plan.main.id : listed.id, reason: ownSetting ? 'your setting, on your Blast seat, prepaid' : 'your Blast seat, prepaid' };
   const ownSmall = Boolean(settings.small_model) && plan.small && sameId(settings.small_model, plan.small.id);
+  // Their own small model outside the seat: it would run titles and summaries all session.
+  if (ownSmall && !covered(plan.small.id)) {
+    return { plan, note: null, stop: `Your saved small model (${plan.small.id}) is not on your Blast seat (${ids.join(', ')}), so nothing started: ${strict} On the seat: hyai config unset small_model.` };
+  }
+  // Their own setting outside the seat (a machine of their own too): saved before the seat.
+  if (ownSetting && !covered(plan.main.id)) {
+    return { plan, note: null, stop: `Your saved model (${plan.main.id}) is not on your Blast seat (${ids.join(', ')}), so nothing started: ${strict} On the seat: hyai config unset model.` };
+  }
+  const onSeat = covered(plan.main.id);
+  const main = { id: onSeat ? plan.main.id : listed.id, reason: ownSetting ? 'your setting, on your Blast seat, prepaid' : 'your Blast seat, prepaid' };
   return { plan: { ...plan, main, small: ownSmall ? plan.small : main }, note: null };
+}
+
+// Claude Code's own names for a model, which a hyai launch points at the session's own models
+// (ANTHROPIC_DEFAULT_*_MODEL, adapters/claude.js): they never name a model outside the plan.
+const CLAUDE_ALIASES = new Set(['default', 'sonnet', 'opus', 'haiku', 'opusplan', 'sonnet[1m]', 'opus[1m]']);
+const MODEL_FLAGS = new Set(['--model', '-m', '--fallback-model', '--models', '--provider']);
+const CODEX_CONFIG = /^\s*(?:profiles\.[^=]+\.)?(?:model|review_model)\s*=\s*(.+)$/;
+
+/**
+ * The models an agent's own arguments ask the router for (review of 17 Dec 2026): --model, -m,
+ * --fallback-model and Pi's --models, Codex's -c model=..., and Claude Code's subagent model from
+ * the shell. OpenCode and Pi name a provider: a model of another provider of the person's own
+ * never comes to the router, so it is not listed. Nothing after "--".
+ */
+export function modelsNamed(agent, args = [], env = {}) {
+  const list = (Array.isArray(args) ? args : []).map(String);
+  const found = [];
+  let provider = null;
+  for (let i = 0; i < list.length; i += 1) {
+    const a = list[i];
+    if (a === '--') break;
+    const eq = /^(--[a-z-]+)=([\s\S]*)$/.exec(a);
+    const flag = eq ? eq[1] : a;
+    const config = agent === 'codex' && (flag === '-c' || flag === '--config');
+    if (!MODEL_FLAGS.has(flag) && !config) continue;
+    const value = eq ? eq[2] : list[i + 1];
+    if (!eq) i += 1;
+    if (value === undefined) break;
+    if (flag === '--provider') provider = value;
+    else if (config) {
+      const hit = CODEX_CONFIG.exec(value);
+      if (hit) found.push(hit[1].trim().replace(/^["']|["']$/g, ''));
+    } else found.push(...(flag === '--models' ? value.split(',') : [value]));
+  }
+  if (agent === 'claude' && typeof env.CLAUDE_CODE_SUBAGENT_MODEL === 'string') found.push(env.CLAUDE_CODE_SUBAGENT_MODEL);
+  const ours = [];
+  for (const raw of found.map((v) => v.trim()).filter(Boolean)) {
+    if (agent === 'opencode' || agent === 'pi') {
+      if (provider && provider !== 'hostyourai') continue;
+      if (raw.startsWith('hostyourai/')) ours.push(raw.slice('hostyourai/'.length));
+      else if (agent === 'pi') ours.push(raw);
+    } else ours.push(raw);
+  }
+  return [...new Set(ours)];
+}
+
+/**
+ * The models named for a session on a seat that the seat does not cover: not the seat's, not one
+ * of Claude Code's own names (which a launch points at the seat's model). The seat relay would
+ * refuse every request for them, so the launch stops instead.
+ */
+export function namedOffSeat(agent, args, env, { seats }) {
+  const ids = seatModelIds(seats);
+  const covered = (id) => ids.some((c) => sameId(c, id)) || (agent === 'claude' && CLAUDE_ALIASES.has(id.toLowerCase()));
+  return modelsNamed(agent, args, env).filter((id) => !covered(id));
+}
+
+// Codex settings that point it at another provider than the one blast gives it: the provider, a
+// provider's table or all of them, or a profile's provider, a whole profile or all of them
+// (second read of 18 Dec 2026: whole tables). A profile's other settings stay the person's.
+const CODEX_PROVIDER = /^\s*(?:(?:profiles\.[^.=]+\.)?(?:model_provider|oss_provider)|model_providers(?:\.[^=]+)?|profiles(?:\.[^.=]+)?)\s*=/;
+// OpenCode on a server it attaches to: that server read its own config, never this seat's.
+const OPENCODE_ELSEWHERE = new Set(['--server', '--attach']);
+
+/**
+ * The arguments that send an agent to another provider than its seat (18 Dec 2026): Codex's
+ * -c model_provider=, -c model_providers.<id>.<field>= (also as -c<setting>) and --oss; Pi's
+ * --provider other than HostYourAI; an OpenCode model of another provider (`openai/x`), and
+ * OpenCode on a server of its own (--server, --attach, attach). Each as it was typed.
+ */
+export function providerEscapes(agent, args = []) {
+  const list = (Array.isArray(args) ? args : []).map(String);
+  const found = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const a = list[i];
+    if (a === '--') break;
+    const eq = /^(--?[A-Za-z-]+)=([\s\S]*)$/.exec(a);
+    const flag = eq ? eq[1] : a;
+    const value = eq ? eq[2] : list[i + 1];
+    const typed = eq ? a : `${a} ${value ?? ''}`.trim();
+    if (agent === 'codex' && /^-c[^=-]/.test(a)) {
+      // The attached short form, -c<setting>=<value>.
+      if (CODEX_PROVIDER.test(a.slice(2))) found.push(a);
+    } else if (agent === 'codex') {
+      if (flag === '--oss' || flag === '--local-provider') {
+        found.push(flag === '--oss' ? a : typed);
+        if (flag === '--local-provider' && !eq) i += 1;
+      } else if (flag === '-c' || flag === '--config') {
+        if (!eq) i += 1;
+        if (value !== undefined && CODEX_PROVIDER.test(value)) found.push(typed);
+      }
+    } else if (agent === 'opencode' && (OPENCODE_ELSEWHERE.has(flag) || (a === 'attach' && list.slice(0, i).every((x) => x.startsWith('-'))))) {
+      found.push(a === 'attach' ? a : typed);
+      if (!eq && a !== 'attach') i += 1;
+    } else if (agent === 'pi' || agent === 'opencode') {
+      if (!MODEL_FLAGS.has(flag)) continue;
+      if (!eq) i += 1;
+      if (value === undefined) break;
+      if (flag === '--provider') {
+        if (value !== 'hostyourai') found.push(typed);
+      } else if (agent === 'opencode' && flag !== '--fallback-model') {
+        // OpenCode names the provider before the slash; Pi's ids are the router's (namedOffSeat).
+        if (String(value).split(',').some((v) => v.trim().includes('/') && !v.trim().startsWith('hostyourai/'))) found.push(typed);
+      }
+    }
+  }
+  return found;
 }
 
 /**
@@ -217,14 +413,13 @@ export function startOnSeat(plan, seats, settings = {}) {
  * everything. With the whole router in the picker, a person on a seat picks a model that is paid
  * per token without noticing, or one they have no credits for.
  *
- * Kept next to the seats' models: a machine of their own (paid for already, like the seat) and
- * the models the session starts on (`main`, `small`: their own setting, which still wins, or the
- * small model that goes with it). Autopilot picks from the whole list per request, so it stays
- * only when it is what they set. The router's order is kept.
+ * Nothing else is kept since 18 Dec 2026: on a seat every request runs on the seat's model, so a
+ * machine of their own and Autopilot (which picks from the whole list) are left out. The
+ * router's order is kept.
  *
  * Returns { plan, only }. `plan.offSeat` is the whole list, for an agent that cannot run on the
  * seat (Pi inside T3). Nothing changes, and `only` is false, without a seat, on a team's route, or
- * when no seat's model is on this key's list (startOnSeat says so: the session is pay as you go).
+ * when no seat's model is on this key's list (startOnSeat stops such a launch).
  */
 export function listOnSeat(plan, seats) {
   const ids = seatModelIds(seats);
@@ -232,11 +427,10 @@ export function listOnSeat(plan, seats) {
   if (ids.length === 0 || !plan || plan.router || !plan.main || !Array.isArray(plan.models)) return same;
   const onSeat = (m) => ids.some((id) => sameId(id, m.id));
   if (!plan.models.some(onSeat)) return same;
-  const starts = [plan.main, plan.small].filter(Boolean).map((m) => m.id);
-  const startsOn = (m) => starts.some((id) => sameId(id, m.id));
-  const models = plan.models.filter((m) => onSeat(m) || (m.owned === true && m.own_key !== true) || startsOn(m));
-  const autopilot = plan.autopilot && startsOn(plan.autopilot) ? plan.autopilot : null;
-  return { plan: { ...plan, models, autopilot, offSeat: { models: plan.models, autopilot: plan.autopilot || null } }, only: true };
+  // Strict since 18 Dec 2026: the seat's models and nothing else, not Autopilot (it picks from
+  // the whole list) and not a machine of their own. The seat relay refuses every other model.
+  const models = plan.models.filter(onSeat);
+  return { plan: { ...plan, models, autopilot: null, offSeat: { models: plan.models, autopilot: plan.autopilot || null } }, only: true };
 }
 
 function unique(values) {
@@ -258,16 +452,12 @@ export function seatNotes(seats, { timeZone, inSession = true, everything = null
   const who = `${list.length === 1 ? 'seat' : `${list.length} seats`}${tiers.length > 0 ? ` (${tiers.join(', ')})` : ''}`;
   const where = inSession ? 'in this session' : 'in a coding session';
   const what = ids.length > 0 ? `${ids.join(', ')} ${ids.length === 1 ? 'runs' : 'run'} on a seat ${where}, prepaid` : `its model runs on a seat ${where}, prepaid`;
+  // The router's figures when it sends them. The slow lane of the weekly allowance is no text of
+  // its own any more (Blast unlimited, 17 Dec 2026): a busy box is one line, busy.js.
   let detail = '';
   if (list.length === 1) {
-    const a = allowanceOf(list[0]);
-    if (a && a.exhausted === true) {
-      const reset = resetText(a, { timeZone });
-      detail = `, on the slow lane${reset ? ` until ${reset}` : ''} (the fast allowance is used up: one request at a time, with a short pause between them)`;
-    } else {
-      const text = allowanceText(a, { timeZone });
-      if (text) detail = ` (${text})`;
-    }
+    const text = allowanceText(allowanceOf(list[0]), { timeZone });
+    if (text) detail = ` (${text})`;
   }
   const rest = everything
     ? `This session lists ${ids.length > 1 ? 'those models' : 'that model'} only. Every model, pay as you go from your credits: ${everything}`
@@ -285,7 +475,7 @@ export function describeSeats(seats, { timeZone } = {}) {
       tierName(seat) || 'seat',
       seatModelIds([seat]).join(', ') || null,
       typeof seat.status === 'string' && seat.status ? seat.status : null,
-      allowance ? `${allowance}${a.exhausted === true ? ' (slow lane)' : ''}` : null,
+      allowance,
     ].filter(Boolean);
     return `seat    = ${parts.join(' | ')}`;
   });

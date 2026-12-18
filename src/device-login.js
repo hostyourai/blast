@@ -44,20 +44,32 @@ export async function browserLogin(baseUrl, {
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   hostname = os.hostname(),
   now = Date.now,
+  program = 'hyai',
 } = {}) {
   const api = deviceApiUrl(baseUrl);
   let res;
   try {
-    res = await post(fetchImpl, `${api}/code`, { client_name: `hyai on ${hostname}` });
+    // The key is named after the program that asked for it: "blast on <host>" under blast.
+    res = await post(fetchImpl, `${api}/code`, { client_name: `${program === 'blast' ? 'blast' : 'hyai'} on ${hostname || os.hostname()}` });
   } catch (err) {
     throw new UserError(`Cannot reach the router at ${baseUrl} (${(err && err.cause && err.cause.code) || (err && err.message) || 'network error'}).`);
   }
-  const grant = await res.json().catch(() => ({}));
+  const body = await res.json().catch(() => null);
+  const grant = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
   if (res.status === 429 || res.status >= 500) {
     throw new UserError(`The router could not start a browser sign-in (${(grant.error && grant.error.message) || res.status}). Try again, or paste a key: hyai login --key`);
   }
-  // Anything else without a code (a 404, a web page) is a router without browser sign-in.
-  if (!res.ok || typeof grant.device_code !== 'string' || !/^[A-Z0-9-]{4,16}$/i.test(String(grant.user_code))) return null;
+  // Anything else without a device code (a 404, a web page) is a router without browser sign-in.
+  if (!res.ok || typeof grant.device_code !== 'string' || grant.device_code === '') return null;
+  // A device answer is read strictly (review of 17 Dec 2026): a code to show, a lifetime and an
+  // interval that are positive numbers, or no browser opens. A missing lifetime is RFC 8628's
+  // default of ours (600 s); a lifetime of 0 is no lifetime.
+  const positive = (value, fallback) => (value === undefined || value === null ? fallback : typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : NaN);
+  const lifetime = positive(grant.expires_in, 600);
+  const interval = positive(grant.interval, 5);
+  if (typeof grant.user_code !== 'string' || !/^[A-Z0-9-]{4,16}$/i.test(grant.user_code) || Number.isNaN(lifetime) || Number.isNaN(interval)) {
+    throw new UserError('The router\'s sign-in answer was not complete (no code to show, or no valid lifetime), so no browser opened. Try again, or paste a key: hyai login --key');
+  }
 
   const url = deviceUrl(baseUrl, grant.user_code);
   const opened = openUrl(url);
@@ -65,12 +77,15 @@ export async function browserLogin(baseUrl, {
   out.write(`Check that it shows the code ${grant.user_code}, sign in if asked, choose the team and approve.\n`);
   out.write('Waiting for the approval (Ctrl-C stops)...\n');
 
-  let wait = (Number(grant.interval) || 5) * 1000;
-  const deadline = now() + (Number(grant.expires_in) || 600) * 1000;
+  let wait = interval * 1000;
+  const deadline = now() + lifetime * 1000;
   const expired = new UserError('The sign-in code expired before it was approved. Run hyai login again.');
   for (;;) {
-    await sleep(wait);
-    if (now() > deadline) throw expired;
+    // Never a wait past the deadline, and no poll at it: the code is gone by then.
+    const left = deadline - now();
+    if (left <= 0) throw expired;
+    await sleep(Math.min(wait, left));
+    if (now() >= deadline) throw expired;
     let r;
     try {
       r = await post(fetchImpl, `${api}/token`, { device_code: grant.device_code });

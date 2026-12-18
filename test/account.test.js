@@ -183,7 +183,7 @@ test('hyai whoami on HostYourAI lists the Blast seats of the key, each with its 
     const out = sink();
     assert.equal(await whoami([], { env, out }), 0, 'the router said what this key has');
     assert.match(out.text(), /^seat {4}= DeepSeek Flash \| deepseek-ai\/DeepSeek-V4\.1-Flash \| active \| 62\.4M of 100M tokens$/m);
-    assert.match(out.text(), /^seat {4}= Kimi \| moonshotai\/Kimi-K3 \| active \| 38% used this week \(slow lane\)$/m);
+    assert.match(out.text(), /^seat {4}= Kimi \| moonshotai\/Kimi-K3 \| active \| 38% used this week$/m, 'no slow lane any more (Blast unlimited, 17 Dec 2026)');
     assert.match(out.text(), /These models run on a seat in a coding session \(hyai run <agent>\), prepaid; any other model is pay as you go from your credits\./);
     assert.ok(!out.text().includes(FAKE_KEY));
     assert.deepEqual(router.seen.map((r) => `${r.method} ${r.url}`), ['GET /api/v1/blast/me'], 'one read, nothing started');

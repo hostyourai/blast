@@ -5,8 +5,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeDir, ownDir } from '../paths.js';
 import { AUTOPILOT_ID } from '../preferences.js';
 import { autopilotLabel, routerOf } from '../models.js';
-import { otlpEnv, telemetryNotes } from '../telemetry.js';
-import { SESSION_ENV, SESSION_HEADER } from '../blast.js';
+import { otlpEnv, seatHeaderEnv, seatHeaders, telemetryNotes } from '../telemetry.js';
+import { opencodeExtras } from '../launch-profile.js';
+import { launchFile, writeLaunchFile } from '../launch-files.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for OpenCode (https://github.com/anomalyco/opencode, MIT).
 //
@@ -88,7 +90,7 @@ export function findBinary(env = process.env) {
 
 /** Version string of the binary, or null when it does not answer. */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0 || !res.stdout) return null;
   // The first x.y.z anywhere in the output: a channel name or a banner around it must not hide
   // the version (without it OpenCode 2 would start without its own server).
@@ -109,7 +111,7 @@ export function modelRef(modelId) {
  *   model       chosen main model id
  *   smallModel  chosen small model id
  */
-export function buildConfig({ baseUrl, models, autopilot = null, kind = null, model, smallModel, telemetry = null, mcp = null }) {
+export function buildConfig({ baseUrl, models, autopilot = null, kind = null, model, smallModel, telemetry = null, mcp = null, keyEnv = KEY_ENV }) {
   const entries = {};
   // On a team router every model takes an image: for a model that cannot see, the router has
   // it described by a vision model the team may use. Without the flag OpenCode strips the
@@ -137,7 +139,7 @@ export function buildConfig({ baseUrl, models, autopilot = null, kind = null, mo
     model: modelRef(model),
     small_model: modelRef(smallModel),
     // Only this provider is loaded, so a session cannot quietly run on a model
-    // outside the router. A project's own opencode.json can widen this.
+    // outside the router. A project's own opencode.json can widen this, except on a seat (seatPin).
     enabled_providers: [PROVIDER_ID],
     // Shared sessions are uploaded to a third party. Off unless the project turns it on.
     share: 'disabled',
@@ -150,13 +152,15 @@ export function buildConfig({ baseUrl, models, autopilot = null, kind = null, mo
         // The picker groups models under this name: the router a key follows, else whose router it is.
         // On a route the one model already carries the router's name, and OpenCode shows
         // "<model> <provider>" under the prompt: "Acme Router", not "Acme Acme".
-        name: routerOf([autopilot]) ? 'Router' : autopilot && autopilot.router && autopilot.router.name ? autopilot.router.name : kind === 'own' ? 'Your router' : 'HostYourAI',
+        name: routerOf([autopilot]) ? 'Router' : autopilot && autopilot.router && autopilot.router.name ? autopilot.router.name : kind === 'own' ? 'Your router' : kind === 'endpoint' ? 'Your endpoint' : 'HostYourAI',
         options: {
           baseURL: baseUrl,
-          apiKey: `{env:${KEY_ENV}}`,
+          // `keyEnv`: an own endpoint's key has a variable of its own (code.js, launchEndpoint).
+          apiKey: `{env:${keyEnv}}`,
           // A launch on a Blast seat names its coding session on every model request (blast.js).
           // By reference, like the key: this file is one per user, the name is one per launch.
-          ...(telemetry && telemetry.session ? { headers: { [SESSION_HEADER]: `{env:${SESSION_ENV}}` } } : {}),
+          // With it this install's id (seatHeaders, telemetry.js), by reference too.
+          ...(seatHeaders(telemetry).length > 0 ? { headers: Object.fromEntries(seatHeaders(telemetry).map(([name]) => [name, `{env:${seatHeaderEnv(name)}}`])) } : {}),
         },
         models: entries,
       },
@@ -165,13 +169,13 @@ export function buildConfig({ baseUrl, models, autopilot = null, kind = null, mo
   // The team's MCP servers: one remote server, its key read from the environment
   // like the provider's, so the file holds no key (checked on OpenCode 1.18.31: `opencode mcp
   // list` with this file connects to it).
-  if (mcp && mcp.url) config.mcp = { hyai: { type: 'remote', url: mcp.url, enabled: true, headers: { Authorization: `Bearer {env:${KEY_ENV}}` } } };
+  if (mcp && mcp.url) config.mcp = { hyai: { type: 'remote', url: mcp.url, enabled: true, headers: { Authorization: `Bearer {env:${keyEnv}}` } } };
   return config;
 }
 
 /** The session's name for the child's environment, which the config above refers to; empty without one. */
 export function sessionEnv(telemetry) {
-  return telemetry && telemetry.session ? { [SESSION_ENV]: String(telemetry.session) } : {};
+  return Object.fromEntries(seatHeaders(telemetry).map(([name, value]) => [seatHeaderEnv(name), String(value)]));
 }
 
 function modelEntry(row, routerSeesFor = false) {
@@ -211,21 +215,54 @@ function positiveInt(value) {
  * Writes the config into the per-user cache and returns how to start the agent.
  * Nothing is written into the current project.
  */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, versionOf = version, telemetry = null }) {
+/**
+ * What a seat session pins above everything a project may say (18 Dec 2026): OpenCode reads
+ * OPENCODE_CONFIG after the global config but before the project's opencode.json and .opencode/,
+ * and OPENCODE_CONFIG_CONTENT after all of them (checked on OpenCode 1.18.31 with `opencode
+ * debug config`). So the provider list, the models and the provider's address and key come from
+ * blast on a seat; everything else of the project (instructions, agents, MCP, permissions) stays.
+ * The person's own inline config is kept under it.
+ */
+export function seatPin(config, current = undefined) {
+  let own = {};
+  try {
+    const parsed = current ? JSON.parse(current) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) own = parsed;
+  } catch { /* not JSON: OpenCode would not read it either */ }
+  const provider = config.provider[PROVIDER_ID];
+  const ownProviders = own.provider && typeof own.provider === 'object' ? own.provider : {};
+  const ownOurs = ownProviders[PROVIDER_ID] && typeof ownProviders[PROVIDER_ID] === 'object' ? ownProviders[PROVIDER_ID] : {};
+  return JSON.stringify({
+    ...own,
+    enabled_providers: [PROVIDER_ID],
+    model: config.model,
+    small_model: config.small_model,
+    provider: {
+      ...ownProviders,
+      [PROVIDER_ID]: { ...ownOurs, npm: provider.npm, options: { ...(ownOurs.options || {}), baseURL: provider.options.baseURL, apiKey: provider.options.apiKey } },
+    },
+  });
+}
+
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, versionOf = version, telemetry = null, toolBudget = false, keyEnv = KEY_ENV, strict = false }) {
   const dir = path.join(cacheDir, 'opencode');
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = path.join(dir, 'opencode.json');
-  fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+  // A file of this launch's own (launch-files.js): another launch never rewrites it before OpenCode reads it.
+  const file = launchFile(dir, 'opencode.json');
+  const agentVersion = versionOf(bin);
+  // The quick wins of OpenCode 2 (launch-profile.js): the tool output budget, and on a seat the
+  // compaction in the foreground. Nothing the person set in their global config is overridden.
+  const extras = opencodeExtras({ version: agentVersion, seat: Boolean(telemetry && telemetry.session), toolBudget, env });
+  writeLaunchFile(file, `${JSON.stringify({ ...config, ...extras.config }, null, 2)}\n`);
 
   // The HostYourAI look (logo and theme), unless the user points OpenCode at a tui config of their own.
-  const tui = env.OPENCODE_TUI_CONFIG ? null : path.join(dir, 'tui.json');
+  const tui = env.OPENCODE_TUI_CONFIG ? null : launchFile(dir, 'tui.json');
   if (tui) {
     // OpenCode (1.19.6) silently skips a TUI plugin on a path under node_modules, which is where an
     // installed hyai lives: hand it a copy next to the config. Timestamps kept, so OpenCode sees the
     // same plugin on every start.
     const brand = path.join(dir, 'brand');
     fs.cpSync(BRAND_DIR, brand, { recursive: true, preserveTimestamps: true });
-    fs.writeFileSync(tui, `${JSON.stringify(tuiConfig(env, brand), null, 2)}\n`, { mode: 0o600 });
+    writeLaunchFile(tui, `${JSON.stringify(tuiConfig(env, brand), null, 2)}\n`);
   }
 
   const notes = [];
@@ -233,10 +270,13 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
     notes.push(`OPENCODE_CONFIG was set to ${env.OPENCODE_CONFIG}. For this session it points at the hyai config instead.`);
   }
   for (const note of telemetryNotes(telemetry)) notes.push(note);
+  notes.push(...extras.notes);
+  // `strict`: a seat session, where the project's config cannot widen the provider or the models.
+  const pinned = strict ? { OPENCODE_CONFIG_CONTENT: seatPin(config, env.OPENCODE_CONFIG_CONTENT) } : {};
   return {
     command: bin,
-    args: withOwnServer(args, versionOf(bin)),
-    env: { ...QUIET_BY_DEFAULT, ...env, [KEY_ENV]: key, OPENCODE_CONFIG: file, ...(tui ? { OPENCODE_TUI_CONFIG: tui } : {}), ...otlpEnv(telemetry, { key, agent: id }), ...sessionEnv(telemetry) },
+    args: withOwnServer(args, agentVersion),
+    env: { ...QUIET_BY_DEFAULT, ...env, [keyEnv]: key, OPENCODE_CONFIG: file, ...pinned, ...(tui ? { OPENCODE_TUI_CONFIG: tui } : {}), ...otlpEnv(telemetry, { key, agent: id }), ...sessionEnv(telemetry) },
     configFile: file,
     notes,
   };

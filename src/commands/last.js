@@ -4,6 +4,7 @@ import { assertKeyFits, requireKey } from '../session.js';
 import { VERSION } from '../version.js';
 import { UserError } from '../errors.js';
 import { terminalText } from '../format.js';
+import { activeEndpoint } from '../endpoint.js';
 
 // Text from the router goes to a terminal: escape sequences and control characters are dropped,
 // so a model id or a reason can never move the cursor or recolour the screen.
@@ -64,6 +65,8 @@ export async function last(args, { env = process.env, out = process.stdout, fetc
     out.write(`${lanePhrase(state, now())}\n`);
     return 0;
   }
+  // A session on your own endpoint (endpoint.js): the status line asks HostYourAI nothing.
+  if (line && activeEndpoint(env)) { out.write('\n'); return 0; }
   const session = line ? await Promise.race([readSession(stdin), new Promise((r) => setTimeout(() => r(null), 300))]) : null;
   const n = Math.min(50, Math.max(1, Number(args.find((a) => /^\d+$/.test(a))) || (line ? 1 : 10)));
   let rows = [];

@@ -51,7 +51,7 @@ test('normaliseRouterUrl: hostyourai.com always becomes https://hostyourai.com/a
 test('normaliseRouterUrl: plain http only for a local address, nonsense is refused', () => {
   assert.throws(() => normaliseRouterUrl('http://acme.route.hostyourai.com'), /https/);
   assert.throws(() => normaliseRouterUrl(''), /router address/);
-  assert.throws(() => normaliseRouterUrl('https://'), /not a valid/);
+  assert.throws(() => normaliseRouterUrl('https://'), /not a router address/);
 });
 
 test('keyKind and routerKind', () => {
@@ -87,7 +87,8 @@ test('rejectedKeyMessage points at the other router type', () => {
 });
 
 test('parseLoginArgs: --router, -r and --router=', () => {
-  const none = { router: null, key: false, use: null };
+  // endpoint: --endpoint <url> (-e), an OpenAI-compatible endpoint of your own (endpoint.test.js).
+  const none = { router: null, key: false, use: null, endpoint: null };
   assert.deepEqual(parseLoginArgs([]), none);
   assert.deepEqual(parseLoginArgs(['--router', 'https://a.example']), { ...none, router: 'https://a.example' });
   assert.deepEqual(parseLoginArgs(['-r', 'https://a.example']), { ...none, router: 'https://a.example' });
@@ -96,6 +97,8 @@ test('parseLoginArgs: --router, -r and --router=', () => {
   assert.deepEqual(parseLoginArgs(['--use']), { ...none, use: '' });
   assert.throws(() => parseLoginArgs(['--router']), /needs an address/);
   assert.throws(() => parseLoginArgs(['--frob']), /Unknown option/);
+  assert.deepEqual(parseLoginArgs(['-e', 'http://localhost:11434']), { ...none, endpoint: 'http://localhost:11434' });
+  assert.throws(() => parseLoginArgs(['--endpoint', 'http://localhost:11434', '-r', 'https://a.example']), /goes alone/);
 });
 
 test('hyai login --router: checks the key on that router and stores address and key', async () => {

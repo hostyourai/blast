@@ -11,7 +11,7 @@
 export const NAMES = ['hyai', 'blast'];
 
 // The options hyai takes without a command (cli.js).
-const OPTIONS = ['-c', '--continue', '--version', '--help', '-h'];
+const OPTIONS = ['-c', '--continue', '--pay-as-you-go', '--version', '--help', '-h'];
 
 const escape = (word) => word.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&');
 const rules = new Map();
@@ -32,6 +32,10 @@ function commandWord(commands) {
   return rules.get(key);
 }
 
+// "hyai code" as the session command in a sentence: not a line's label ("hyai code: ..."), not
+// with options after it (those stay "blast code --model ..."), not a longer word.
+const SESSION_COMMAND = /(^|[^\w/.~-])hyai code(?![\w:-]| -)/g;
+
 /** `text` with the command renamed, for the name the program was started under. */
 export function renameText(text, name, commands = []) {
   if (name === 'hyai' || !NAMES.includes(name)) return text;
@@ -40,7 +44,9 @@ export function renameText(text, name, commands = []) {
   if (/^\s*[[{]/.test(whole)) return whole;
   const word = commandWord(commands);
   const extra = name.length - 'hyai'.length;
-  return whole.split('\n').map((line) => {
+  return whole.split('\n').map((given) => {
+    // The one command is the program's own name (17 Dec 2026): "Start with: blast", not "blast code".
+    const line = given.replace(SESSION_COMMAND, (_all, before) => `${before}${name}`);
     word.lastIndex = 0;
     const hit = word.exec(line);
     if (!hit) return line;

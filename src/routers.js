@@ -8,6 +8,41 @@ import { UserError } from './errors.js';
 
 export const HOSTYOURAI = 'hostyourai';
 export const OWN = 'own';
+// A third kind (17 Dec 2026), not a router of ours: an OpenAI-compatible endpoint of the person's
+// own, a local Ollama for one (endpoint.js). No seats, no telemetry, its own key or none.
+export const ENDPOINT = 'endpoint';
+
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** True for an address on this machine (localhost, 127.0.0.1, [::1]). */
+export function isLoopback(value) {
+  try {
+    return LOOPBACK.has(new URL(value).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The base URL of an endpoint of your own: https, or http on this machine; an address without a
+ * path gets /v1 (Ollama, vLLM and most others serve the OpenAI API there); no user or password in
+ * it (it would be printed and stored as plain text). Throws a UserError that says what to fix.
+ */
+export function normaliseEndpoint(value) {
+  let url;
+  try {
+    url = new URL(String(value || '').trim());
+  } catch {
+    // Never the input itself (review of 17 Dec 2026): it can hold a password or a key.
+    throw new UserError('That is not an address. For example: blast login --endpoint http://localhost:11434', 2);
+  }
+  if (url.username || url.password) throw new UserError('An endpoint address holds no user or password: give the key at the prompt instead.', 2);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.href))) {
+    throw new UserError('An endpoint address starts with https:// (http:// only on this machine: localhost, 127.0.0.1).', 2);
+  }
+  const path = url.pathname.replace(/\/+$/, '');
+  return `${url.origin}${path === '' ? '/v1' : path}`;
+}
 
 const HOSTYOURAI_KEY_PAGE = 'https://hostyourai.com/app/api-keys';
 const HOSTYOURAI_HOSTS = new Set(['hostyourai.com', 'www.hostyourai.com', 'staging.hostyourai.com']);
@@ -42,6 +77,7 @@ export function routerKind(baseUrl) {
 }
 
 export function describeKind(kind) {
+  if (kind === ENDPOINT) return 'your endpoint';
   return kind === OWN ? 'your own router' : 'HostYourAI';
 }
 
@@ -102,8 +138,10 @@ export function normaliseRouterUrl(input) {
   try {
     url = new URL(text);
   } catch {
-    throw new UserError(`"${input}" is not a valid router address.`);
+    // Never the input itself (review of 17 Dec 2026): it can hold a password or a key.
+    throw new UserError('That is not a router address. For example: hyai login --router https://<your-router>');
   }
+  if (url.username || url.password) throw new UserError('A router address holds no user or password: the key goes at the prompt.');
   url.search = '';
   url.hash = '';
 

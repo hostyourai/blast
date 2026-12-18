@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import { EventEmitter } from 'node:events';
 
 export const FAKE_KEY = 'hyai-rt-REPLACE_ME';
 
@@ -45,15 +46,25 @@ export function allFiles(dir) {
  * /v1 like a router of your own (hyai-route). `me` is the body of a team
  * router's GET /api/me (the key's own access); without it /api/me is a 404.
  * `blast` is the body of GET {prefix}/blast/me (the seats of the key); without
- * it Blast is not on there and both Blast paths are a 404.
+ * it Blast is not on there and both Blast paths are a 404. `device` switches the browser sign-in
+ * on (POST /api/device/code and /api/device/token): the approval hands out the accepted key.
  */
-export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, status = null, prefix = '/api/v1', me = null, blast = null } = {}) {
+export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, status = null, prefix = '/api/v1', me = null, blast = null, blastStatus = null, blastBody = null, device = false } = {}) {
   const seen = [];
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
     const session = req.headers['x-blast-session'];
-    seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization || null, ...(session ? { session } : {}) });
+    const machine = req.headers['x-blast-machine'];
+    seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization || null, ...(session ? { session } : {}), ...(machine ? { machine } : {}), ...(body ? { body } : {}) });
     res.setHeader('content-type', 'application/json');
-    if (status) {
+    if (device && req.method === 'POST' && req.url === '/api/device/code') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ device_code: 'hyd-PLACEHOLDER', user_code: 'BCDF-GHJK', expires_in: 600, interval: 5 }));
+    } else if (device && req.method === 'POST' && req.url === '/api/device/token') {
+      res.writeHead(200);
+      res.end(JSON.stringify({ key: acceptKey, key_name: 'blast on test-host', user: 'Test User' }));
+    } else if (status) {
       res.writeHead(status);
       res.end(JSON.stringify({ error: { message: 'mock' } }));
     } else if (req.headers.authorization !== `Bearer ${acceptKey}`) {
@@ -62,6 +73,10 @@ export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, s
     } else if (req.method === 'GET' && req.url === `${prefix}/models`) {
       res.writeHead(200);
       res.end(JSON.stringify({ object: 'list', data: rows }));
+    } else if (req.method === 'GET' && req.url === `${prefix}/blast/me` && blastStatus) {
+      // `blastStatus`: the seat lookup fails this way (a 5xx, an overloaded proxy).
+      res.writeHead(blastStatus);
+      res.end(JSON.stringify(blastBody || { error: { message: 'mock' } }));
     } else if (req.method === 'GET' && req.url === `${prefix}/blast/me` && blast) {
       res.writeHead(200);
       res.end(JSON.stringify(blast));
@@ -84,4 +99,26 @@ export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, s
     seen,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
+}
+
+/** A stand-in agent program in the throwaway HOME: prints a version and exits. */
+export function fakeBin(env, name = 'opencode', version = '1.2.3') {
+  const dir = path.join(env.HOME, 'bin');
+  fs.mkdirSync(dir, { recursive: true });
+  const bin = path.join(dir, name);
+  fs.writeFileSync(bin, `#!/bin/sh\necho ${version}\n`, { mode: 0o755 });
+  return bin;
+}
+
+/** A spawn that records what it was asked to start and lets the child exit at once. */
+export function recordSpawn(status = 0) {
+  const calls = [];
+  const spawnImpl = (command, args, options) => {
+    calls.push({ command, args, options });
+    const child = new EventEmitter();
+    child.kill = () => {};
+    setImmediate(() => child.emit('exit', status, null));
+    return child;
+  };
+  return { calls, spawnImpl };
 }

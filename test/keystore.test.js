@@ -117,6 +117,12 @@ test('settings: defaults, set, unset, and the key is not a setting', () => {
     org: null,
     environment: null,
     telemetry_url: null,
+    // A seat holder never goes on pay as you go unasked (17 Dec 2026).
+    pay_as_you_go_fallback: 'off',
+    // Your own endpoint: none until login --endpoint sets one (17 Dec 2026).
+    endpoint: null,
+    // The tool output budgets: unset is on for Blast seat sessions only (17 Dec 2026).
+    tool_budget: null,
     });
     setSetting('base_url', 'https://hostyourai.com/api/v1/', env);
     assert.equal(getSetting('base_url', env), 'https://hostyourai.com/api/v1');

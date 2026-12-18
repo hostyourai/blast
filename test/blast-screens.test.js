@@ -44,6 +44,11 @@ test('blast help: the one command first, the browser sign-in, every agent, a key
   const advanced = lines.indexOf('Advanced');
   assert.ok(lines.slice(0, advanced).every((l) => !/\bkeys?\b|--key/i.test(l)), lines.slice(0, advanced).join('\n'));
   assert.match(lines.slice(advanced).join('\n'), /blast login --key/);
+  // Pay as you go is advanced too (17 Dec 2026): Blast is the seat, the flag is the way around it.
+  assert.ok(lines.slice(0, advanced).every((l) => !/pay-as-you-go|pay as you go/i.test(l)), 'nothing above Advanced is pay as you go');
+  assert.match(lines.slice(advanced).join('\n'), /--pay-as-you-go: every model, from your credits, not your seat\./);
+  // Your own Claude login next to the seat is an opt-in (18 Dec 2026), said where the way around the seat is.
+  assert.match(lines.slice(advanced).join('\n'), /^ {2}BLAST_OWN_LOGIN=1 blast run claude: your own Claude login next to your seat\.$/m);
   // One column for every row, the column of hyai's page.
   const rows = lines.filter((l) => /^ {2}blast/.test(l));
   assert.ok(rows.length > 10);
@@ -152,11 +157,16 @@ test('the same session for a pipe, with NO_COLOR, and under hyai: the lines as b
 });
 
 test('blast run claude on an own Claude login: the same calm start, the own account and the seat in two lines', async () => {
-  const text = strip(await sessionStart({ agent: 'claude', ownClaude: true, err: tty(80), env: { COLORTERM: 'truecolor' } }));
+  // Only on opt-in since 18 Dec 2026 (BLAST_OWN_LOGIN=1); without it the seat alone, in one line.
+  const text = strip(await sessionStart({ agent: 'claude', ownClaude: true, err: tty(80), env: { COLORTERM: 'truecolor', BLAST_OWN_LOGIN: '1' } }));
   assert.match(text, /^agent {3}Claude Code {2}on your own Claude account, with your Blast seat next to it$/m);
   assert.match(text, /^seat {4}zai-org\/GLM-5\.3 {2}in \/model; it takes over at your Claude limit$/m);
-  assert.match(text, /^only your seat: pick it in \/model, or start with BLAST_OWN_LOGIN=0\.$/m);
+  assert.match(text, /^your own Claude login is on \(BLAST_OWN_LOGIN=1\); without it, only the seat\.$/m);
   assert.ok(text.split('\n').every((l) => [...l].length <= 80), text);
-  const piped = await sessionStart({ agent: 'claude', ownClaude: true });
+  const piped = await sessionStart({ agent: 'claude', ownClaude: true, env: { BLAST_OWN_LOGIN: '1' } });
   assert.match(piped, /^blast code: Claude Code on your own Claude account, with your Blast seat next to it: \/model lists/m, 'a pipe: the sentence as before');
+  const seatOnly = strip(await sessionStart({ agent: 'claude', ownClaude: true, err: tty(80), env: { COLORTERM: 'truecolor' } }));
+  assert.match(seatOnly, /^agent {3}Claude Code$/m, 'on the seat');
+  assert.match(seatOnly, /^your own Claude login stays out of a seat session; BLAST_OWN_LOGIN=1 adds it\.$/m);
+  assert.ok(seatOnly.split('\n').every((l) => [...l].length <= 80), seatOnly);
 });

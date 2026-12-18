@@ -3,10 +3,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { homeDir } from '../paths.js';
-import { UserError } from '../errors.js';
+import { UserError, redactArgs } from '../errors.js';
 import { correlationMap } from '../telemetry.js';
 import { startRouterRelay } from '../router-relay.js';
 import { VERSION } from '../version.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for Hermes Agent (https://github.com/NousResearch/hermes-agent, MIT, Nous Research),
 // read at commit 7bdd2f4 (version 2026.9.24); the day note has the sources.
@@ -67,7 +68,7 @@ export function parseVersion(text) {
 
 /** Version string of the binary, or null when it does not answer (hyai doctor). */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0) return null;
   return parseVersion(`${res.stdout || ''}\n${res.stderr || ''}`);
 }
@@ -141,7 +142,8 @@ export function isSession(args = []) {
 export function sessionArgs(args, { relay, model }) {
   const p = parse(args);
   if (!isSession(args)) {
-    throw new UserError(`hyai run hermes starts a Hermes session on the router; for anything else, run \`hermes ${args.join(' ')}\` directly.`, 2);
+    // A key given to Hermes (--api-key) is named, never repeated (review of 17 Dec 2026).
+    throw new UserError(`hyai run hermes starts a Hermes session on the router; for anything else, run \`hermes ${redactArgs(args).join(' ')}\` directly.`, 2);
   }
   if (p.has(TUI)) throw new UserError('Hermes\'s TUI takes no endpoint for one session, so hyai run hermes uses the classic interface. Leave --tui out.');
   const z = p.items.find((it) => it.name === '-z');
@@ -175,7 +177,7 @@ export function resumeHint({ args = [] } = {}) {
  * Starts the relay for a session; the caller closes it when Hermes exits. Hermes's own requests
  * name only the OpenAI SDK, so the relay names Hermes for the router.
  */
-export async function startSession({ config, key, args = [], telemetry = null, relayImpl = startRouterRelay }) {
+export async function startSession({ config, key, args = [], telemetry = null, relayImpl = startRouterRelay, onBusy = null, onSeat = null }) {
   sessionArgs(args, { relay: { base: '' }, model: null });
   if (process.platform !== 'linux' && process.platform !== 'darwin') {
     throw new UserError('hyai run hermes runs on macOS and Linux: there the relay can tell that a request comes from your own processes.');
@@ -186,6 +188,10 @@ export async function startSession({ config, key, args = [], telemetry = null, r
     agentKey: AGENT_KEY,
     port: relayPort(config.baseUrl, process.getuid()),
     headers: { 'User-Agent': `hermes-agent/unknown (hyai-code/${VERSION})`, ...correlationMap(telemetry) },
+    // On a Blast seat: the busy line when the router says this seat waits in line (busy.js).
+    ...(onBusy ? { onBusy } : {}),
+    // And what the router says of the seat: another machine, a seat that ended (seat-signals.js).
+    ...(onSeat ? { onSeat } : {}),
   });
 }
 

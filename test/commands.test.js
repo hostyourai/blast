@@ -51,7 +51,8 @@ test('parse keeps everything after "code" exactly as typed', () => {
     args: ['--continue', '-m', 'a/b', '--help', 'run', 'fix it'],
   });
   assert.deepEqual(parse([]), { command: 'code', args: [] });
-  assert.deepEqual(parse(['-c']), { command: 'code', args: ['-c'] });
+  // The continue word is handed on apart: each agent says it in its own words (Codex: resume --last).
+  assert.deepEqual(parse(['-c']), { command: 'code', args: [], continueLast: '-c' });
   assert.deepEqual(parse(['run', 'codex', 'exec', 'fix it']), { command: 'run', args: ['codex', 'exec', 'fix it'] });
   assert.equal(parse(['--help']).command, 'help');
   assert.equal(parse(['--version']).command, 'version');
@@ -663,7 +664,9 @@ test('hyai code with a Blast seat: the launch names its session on every request
     const session = calls[0].options.env.HYAI_BLAST_SESSION;
     assert.match(session, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
     const written = JSON.parse(fs.readFileSync(calls[0].options.env.OPENCODE_CONFIG, 'utf8'));
-    assert.deepEqual(written.provider.hostyourai.options.headers, { 'x-blast-session': '{env:HYAI_BLAST_SESSION}' });
+    // With the session this install's id (machine.js), both by reference.
+    assert.deepEqual(written.provider.hostyourai.options.headers, { 'x-blast-session': '{env:HYAI_BLAST_SESSION}', 'x-blast-machine': '{env:HYAI_BLAST_MACHINE}' });
+    assert.match(calls[0].options.env.HYAI_BLAST_MACHINE, /^[0-9a-f]{32}$/);
     assert.match(err.text(), /hyai code: Blast: seat \(DeepSeek Flash\): deepseek-ai\/DeepSeek-V4\.1-Flash runs on a seat in this session, prepaid/);
     assert.ok(!before.includes('POST /api/v1/blast/runs/end'), 'the seat is held while the agent runs');
     const end = router.seen.find((r) => r.method === 'POST');
@@ -881,13 +884,20 @@ test('a launch reads its sign-in once: a switch while it reads its seats is no p
       return res;
     };
     const err = sink();
-    assert.equal(await code([], { env, err, spawnImpl, fetchImpl }), 0);
+    // On a seat the agent talks to the seat relay (seat-relay.js), which holds the key.
+    const relays = [];
+    const seatRelayImpl = async (opts) => {
+      relays.push(opts);
+      return { base: 'http://127.0.0.1:5998/v1', token: 'blast-relay-test', close: async () => {} };
+    };
+    assert.equal(await code([], { env, err, spawnImpl, fetchImpl, seatRelayImpl }), 0);
     assert.equal(calls.length, 1);
     assert.match(err.text(), /on model moonshotai\/Kimi-K3 \(your Blast seat, prepaid\)/);
     assert.equal(second.seen.length, 0, 'the second sign-in is no part of this launch');
-    assert.equal(calls[0].options.env.HYAI_API_KEY, FAKE_KEY, 'the agent gets the key the launch read');
+    assert.deepEqual([relays.length, relays[0].key, relays[0].baseUrl], [1, FAKE_KEY, first.baseUrl], 'the relay holds the key the launch read, for the router that key is for');
+    assert.equal(calls[0].options.env.HYAI_API_KEY, 'blast-relay-test', 'the agent gets the relay\'s token');
     const written = JSON.parse(fs.readFileSync(calls[0].options.env.OPENCODE_CONFIG, 'utf8'));
-    assert.equal(written.provider.hostyourai.options.baseURL, first.baseUrl, 'and the router that key is for');
+    assert.equal(written.provider.hostyourai.options.baseURL, 'http://127.0.0.1:5998/v1', 'and the relay as its router');
     assert.ok(first.seen.every((r) => r.authorization === `Bearer ${FAKE_KEY}`), 'every request of the launch carries the key it started with');
     const ended = first.seen.filter((r) => r.method === 'POST');
     assert.deepEqual(ended.map((r) => r.url.replace(/^.*\/blast\//, '')), ['runs/end'], 'the seat is given back where it was held');
@@ -935,6 +945,7 @@ test('a plan is for the launch\'s sign-in only when the key and the router are b
 
 // Both lanes (16 Dec 2026): with a seat on HostYourAI and a Claude login of its own,
 // Claude Code starts on that login with the lane relay as its address and the seat in /model.
+// Only on the person's opt-in, BLAST_OWN_LOGIN=1, since 18 Dec 2026.
 test('blast run claude with a seat and an own Claude login: the own login and the seat in one session, through the relay, the seat given back at the end', async () => {
   const router = await mockRouter({ blast: { kind: 'payg', models: BLAST_SEAT.models, seats: [BLAST_SEAT] } });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: FAKE_KEY, HYAI_TELEMETRY: 'off' });
@@ -949,7 +960,7 @@ test('blast run claude with a seat and an own Claude login: the own login and th
       return { base: 'http://127.0.0.1:5999', token: opts.token, stateFile: opts.stateFile, close: async () => { closed = true; } };
     };
     const err = sink();
-    assert.equal(await run(['claude'], { env, err, spawnImpl, laneRelayImpl }), 0);
+    assert.equal(await run(['claude'], { env: { ...env, BLAST_OWN_LOGIN: '1' }, err, spawnImpl, laneRelayImpl }), 0);
 
     assert.equal(started.length, 1);
     assert.equal(started[0].key, FAKE_KEY, 'the relay holds the key');
@@ -967,12 +978,23 @@ test('blast run claude with a seat and an own Claude login: the own login and th
     const end = router.seen.find((r) => r.method === 'POST');
     assert.deepEqual([end.url, end.session], ['/api/v1/blast/runs/end', started[0].headers['x-blast-session']]);
 
-    // BLAST_OWN_LOGIN=0: the seat only, as before.
-    const only = fakeSpawn(0);
-    started.length = 0;
-    assert.equal(await run(['claude'], { env: { ...env, BLAST_OWN_LOGIN: '0' }, err: sink(), spawnImpl: only.spawnImpl, laneRelayImpl }), 0);
-    assert.equal(started.length, 0);
-    assert.equal(only.calls[0].options.env.ANTHROPIC_BASE_URL, `${router.root}/api`);
+    // Without the opt-in (unset or 0): the seat only, through the seat relay, the login left out.
+    for (const own of [undefined, '0']) {
+      const only = fakeSpawn(0);
+      started.length = 0;
+      const seatRelays = [];
+      const seatRelayImpl = async (opts) => {
+        seatRelays.push(opts);
+        return { base: 'http://127.0.0.1:5998/v1', token: 'blast-relay-test', close: async () => {} };
+      };
+      const quiet = sink();
+      assert.equal(await run(['claude'], { env: { ...env, ...(own ? { BLAST_OWN_LOGIN: own } : {}) }, err: quiet, spawnImpl: only.spawnImpl, laneRelayImpl, seatRelayImpl }), 0);
+      assert.equal(started.length, 0, String(own));
+      assert.equal(seatRelays.length, 1);
+      assert.equal(only.calls[0].options.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:5998');
+      assert.equal(only.calls[0].options.env.ANTHROPIC_AUTH_TOKEN, 'blast-relay-test');
+      assert.match(quiet.text(), /your own Claude login stays out of a seat session; BLAST_OWN_LOGIN=1 adds it\./);
+    }
   } finally {
     cleanup(env);
     await router.close();

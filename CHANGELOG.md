@@ -11,6 +11,125 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 `hyai doctor` tells you when a newer version is out.
 
+## [0.33.0] - 2026-12-18
+
+### Added
+- Bare `blast` goes from nothing to a session: without a key it signs you in
+  in the browser first (the key is named "blast on <your machine>"), then
+  starts. The agent is the one you chose (`blast config set agent <name>`),
+  else the first one installed of Claude Code, Codex, OpenCode, Pi, Hermes
+  and T3 Code. With none installed, one line says how to get one. Without a
+  seat nothing starts: an account with no credit gets one line from
+  HostYourAI on how to get a seat, one with credits the line on how to start
+  pay as you go on purpose. `hyai` is unchanged.
+- Your own endpoint: `blast login --endpoint <url>` (or `-e`) points sessions
+  at any OpenAI-compatible endpoint, a local Ollama for one. A key is optional
+  on this machine and kept per endpoint, the HostYourAI key never goes there
+  (a HostYourAI key is refused as an endpoint key), and there is no seat and
+  no telemetry. OpenCode, Pi, Hermes, Claude Code and Codex run on it.
+  `blast login` without flags goes back to HostYourAI.
+- One seat, one machine: the seat lookup and every request on a Blast seat
+  name this install with a random id (`x-blast-machine`, kept in the config
+  folder), also with telemetry off, so HostYourAI picks the seat this machine
+  already holds. When the seat is in use on another machine you read one
+  line, once: "This seat is in use on another machine. One seat runs on one
+  machine; the other machine stops in a day." When HostYourAI refuses this
+  machine (409 `seat_one_machine`), or the seat ends during a session (402
+  `seat_ended`), the session stops with one line (how to move the seat, or
+  HostYourAI's own message); it never goes on pay as you go.
+- When Blast moves your plan to another model, the session start says so once:
+  "Blast now runs X (was Y). What changed: hostyourai.com/blast/changelog".
+- The launch profile for Claude Code on the router: gateway hint headers on,
+  the attribution header off, so the router can tell the kinds of work apart
+  and reuse your cached prompt. Your own Claude traffic in a session on both
+  lanes keeps its attribution.
+- Tool output budgets (`tool_budget`): Bash output up to 12000 characters and
+  MCP output up to 8000 tokens in Claude Code, tool output up to 4000 tokens
+  in Codex, 1000 lines or 16 KB in OpenCode 2. On by default for Blast seat
+  sessions while it is measured; `hyai config set tool_budget on` or `off`
+  decides it yourself.
+- On a busy seat a turn waits instead of being dropped: Claude Code's retry
+  watchdog waits up to 15 minutes, OpenCode 2 compacts before the next turn.
+
+Every one of these keeps a value you set yourself, in your shell or in the
+agent's own settings, and says what it did in one line at the start.
+
+### Changed
+- A seat holder never runs pay as you go by accident. When the seat lookup
+  fails (no network, the router busy, a 403, an answer that names no seat),
+  the session says so and does not start; it used to go on pay as you go. The
+  same when the seat names no model or its model is not on your model list
+  right now, when a saved `model` or `small_model` is not the seat's, and when
+  the agent is told another model (`--model`, `-c model=`, a Claude subagent
+  model from the shell), or an argument sends it to another provider
+  (Codex's `--oss`, `-c model_provider=` or a provider table in any form,
+  `--provider` for OpenCode and Pi, OpenCode on a server of its own with
+  `--server` or `--attach`, Codex launch arguments in T3 Code, also in a T3
+  data directory you named). Pi inside T3 Code is off on a seat (an empty
+  agent directory for the session), T3 Code's app gets no pay as you go
+  providers for a seat holder, and agy, which cannot carry a seat yet, starts
+  with one only pay as you go. On purpose: `--pay-as-you-go` once. The stored
+  `pay_as_you_go_fallback` counts only where there is no seat: never when the
+  seat cannot be looked up or Blast does not answer for the key, and never
+  for a seat holder. `blast --pay-as-you-go` works as a start of
+  its own, and the flag moves under Advanced in `blast help`.
+- On a seat every request runs on the seat's model. The agent talks to a
+  relay on `127.0.0.1` that holds your key (the agent gets a token for the
+  session) and sends on only requests for the seat's model; any other gets
+  one line instead, and only the model APIs, the model list and telemetry:
+  any other path of the router is answered on your machine. Your key reaches
+  no agent under any name, nor the agent's version check. OpenCode keeps a
+  project's `opencode.json` except for the provider and the models, which are
+  pinned on a seat. Pi stays on the seat's model: `--continue` or a pick in
+  `/model` on another provider moves back to the seat, and a request that
+  would still go elsewhere is stopped. A machine of your own and Autopilot
+  are no part of a seat session.
+- Claude Code on a seat no longer starts on your own Claude login because one
+  is on this machine: `BLAST_OWN_LOGIN=1` adds it next to your seat.
+- A busy seat (`in_line`) is waited on by the relay as the router asks, so
+  the agent sees no error; a seat that keeps answering that it already runs
+  another agent stops the session with HostYourAI's message instead of a
+  retry loop. An agent that hangs up closes its request to the router, also
+  while it waits in line; an agent that ignores the stop is ended after ten
+  seconds.
+- Every request the relays send carries a W3C `traceparent`: the agent's own
+  or a new one, on your own Claude login too.
+- The slow lane texts are gone. When a box is busy you
+  read one line, "Busy right now, you are in line.", at the start and while
+  you work (at most once a minute, the start included), and the agent waits
+  as the router asks. A busy answer reaches the agent whole, however long,
+  and one that breaks off ends the request so the agent asks again.
+- Your HostYourAI key stays at HostYourAI: it is checked against the router
+  before the first request, a session on your own endpoint starts from a clean
+  environment (no router variables, no telemetry, no key of ours) and gets its
+  key as `HYAI_ENDPOINT_KEY`, and a pasted `Bearer ...` value is taken as the
+  key itself. Every launch writes its agent files under a name of its own, so
+  two sessions started at once never read each other's.
+- `login --use` stops using your own endpoint, also when the sign-in you pick
+  was the active one. `logout` on an endpoint signs out there: its key is
+  removed and sessions start at your router sign-in again, which stays.
+- No error repeats a secret: an address with a password, `--key=<value>` or
+  `hermes --api-key <value>` is named, never shown. A router or `base_url`
+  address with a user or password is refused.
+- An `endpoints.json` that cannot be read is no longer taken as empty: a
+  session stops with one line, and the next `login --endpoint` keeps it aside
+  as `endpoints.json.broken-<time>` and says so.
+- The browser sign-in only starts on a complete answer (a code to show, a
+  lifetime and interval above zero) and stops polling when the code expires.
+  It opens only with a terminal for input, output and errors, so
+  `blast | cat` gets the line on `blast login`.
+- `blast -c` continues in Codex too (`codex resume --last`).
+- Under `blast`, every hint to start a session says `blast` (after a sign-in,
+  in `blast doctor`, `blast models` and `blast config`), no longer
+  `blast code`; `blast run <agent>` picks an agent. `hyai` keeps `hyai code`.
+- T3 Code: refreshing HostYourAI in the app keeps the environment entries you
+  set there, your own values for the launch profile included. A Codex tool
+  output limit you set in a profile or as a quoted key, and an OpenCode
+  setting in any of its global config files, stay yours.
+- The plan's model switch line is said once a session actually starts: a
+  launch that stops before that leaves it for the next one. The install id
+  file is made readable only by you when it was not.
+
 ## [0.32.1] - 2026-12-18
 
 ### Changed

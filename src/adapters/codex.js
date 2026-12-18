@@ -5,8 +5,10 @@ import { spawnSync } from 'node:child_process';
 
 import { AUTOPILOT_ID } from '../preferences.js';
 import { autopilotLabel } from '../models.js';
-import { codexOverrides, otlpEnv, telemetryNotes } from '../telemetry.js';
-import { SESSION_HEADER } from '../blast.js';
+import { codexOverrides, otlpEnv, seatHeaders, telemetryNotes } from '../telemetry.js';
+import { codexBudget } from '../launch-profile.js';
+import { launchFile, writeLaunchFile } from '../launch-files.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for the Codex CLI (https://github.com/openai/codex, Apache 2.0).
 //
@@ -67,7 +69,7 @@ export function findBinary(env = process.env) {
 
 /** Version string of the binary, or null when it does not answer. */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0 || !res.stdout) return null;
   return res.stdout.trim().split('\n').pop().replace(/^codex-cli\s+/i, '').trim() || null;
 }
@@ -95,8 +97,8 @@ export function buildConfig({ baseUrl, models = [], autopilot = null, model }) {
 }
 
 /** The agent's own bundled catalogue, or null. It is only read for its shape. */
-function bundledCatalogue(bin) {
-  const res = spawnSync(bin, ['debug', 'models', '--bundled'], { encoding: 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 });
+export function bundledCatalogue(bin) {
+  const res = spawnSync(bin, ['debug', 'models', '--bundled'], { env: probeEnv(), encoding: 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 });
   if (res.status !== 0 || !res.stdout) return null;
   try {
     const parsed = JSON.parse(res.stdout);
@@ -142,9 +144,15 @@ function reasoningLevels(shape, accepted) {
   return { supported_reasoning_levels: levels, default_reasoning_level: fitted && levels.some((l) => l.effort === fitted) ? fitted : (levels[0] ? levels[levels.length - 1].effort : null) };
 }
 
+/** The entry of the bundled catalogue every router model is shaped after, or null. */
+export function catalogueShape(bundled) {
+  if (!Array.isArray(bundled)) return null;
+  return bundled.find((m) => m && (m.tool_mode === null || m.tool_mode === undefined) && m.use_responses_lite === false) || null;
+}
+
 export function buildCatalogue(bundled, models) {
   if (!Array.isArray(bundled)) return null;
-  const shape = bundled.find((m) => m && (m.tool_mode === null || m.tool_mode === undefined) && m.use_responses_lite === false);
+  const shape = catalogueShape(bundled);
   if (!shape) return null;
   return {
     models: models.map((row, index) => {
@@ -345,10 +353,7 @@ export function prepareSeatLaunch({ bin, baseUrl, key, args = [], env = process.
   let configFile = null;
   const catalogue = cacheDir && models.length > 0 ? seatCatalogue(ownList(), models) : null;
   if (catalogue) {
-    const dir = path.join(cacheDir, 'codex');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    configFile = path.join(dir, 'seat-models.json');
-    fs.writeFileSync(configFile, `${JSON.stringify(catalogue)}\n`, { mode: 0o600 });
+    configFile = writeLaunchFile(launchFile(path.join(cacheDir, 'codex'), 'seat-models.json'), `${JSON.stringify(catalogue)}\n`);
     overrides.push(`model_catalog_json=${toml(configFile)}`);
     notes.push(`/model shows your OpenAI models and ${models.length} of the team's; a team model runs on the team's models.`);
   }
@@ -371,6 +376,9 @@ export function prepareSeatLaunch({ bin, baseUrl, key, args = [], env = process.
     notes,
   };
 }
+
+/** `hyai -c` in Codex's words: its -c is --config, the last session is "resume --last". */
+export const CONTINUE_ARGS = ['resume', '--last'];
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
 
@@ -408,12 +416,14 @@ export function fitEffort(wanted, accepted) {
  * and its sideband socket then go to the relay on 127.0.0.1, which carries them and the call's
  * media to the router; the router transcribes on the team's EU speech model.
  */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, readBundled = bundledCatalogue, telemetry = null, voice = null, mcp = null }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, readBundled = bundledCatalogue, telemetry = null, voice = null, mcp = null, toolBudget = false, keyEnv = KEY_ENV }) {
   const notes = [];
   const overrides = [
-    `model_providers.${PROVIDER_ID}.name=${toml('HostYourAI')}`,
+    // The name Codex shows for the provider: HostYourAI, or the person's own endpoint (endpoint.js).
+    `model_providers.${PROVIDER_ID}.name=${toml(config.providerName || 'HostYourAI')}`,
     `model_providers.${PROVIDER_ID}.base_url=${toml(config.baseUrl)}`,
-    `model_providers.${PROVIDER_ID}.env_key=${toml(KEY_ENV)}`,
+    // `keyEnv`: an own endpoint's key has a variable of its own (code.js, launchEndpoint).
+    `model_providers.${PROVIDER_ID}.env_key=${toml(keyEnv)}`,
     `model_providers.${PROVIDER_ID}.wire_api=${toml('responses')}`,
     `model_provider=${toml(PROVIDER_ID)}`,
     `model=${toml(config.model)}`,
@@ -436,7 +446,8 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
     // switch for that. Both overrides checked on codex-cli 0.169.0, which refuses unknown values.
     ...(telemetry && telemetry.on ? codexOverrides(telemetry) : ['otel.metrics_exporter="none"', 'analytics.enabled=false']),
     // A launch on a Blast seat names its coding session on every model request (blast.js).
-    ...(telemetry && telemetry.session ? [`model_providers.${PROVIDER_ID}.http_headers.${SESSION_HEADER}=${toml(telemetry.session)}`] : []),
+    // With it this install's id (seatHeaders, telemetry.js).
+    ...seatHeaders(telemetry).map(([name, value]) => `model_providers.${PROVIDER_ID}.http_headers.${name}=${toml(String(value).replace(/[\r\n]/g, ' '))}`),
     ...mcpOverrides(mcp),
   ];
   for (const note of telemetryNotes(telemetry)) notes.push(note);
@@ -452,12 +463,17 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   }
 
   let configFile = null;
-  const catalogue = cacheDir && Array.isArray(config.models) && config.models.length > 0 ? buildCatalogue(readBundled(bin), config.models) : null;
+  const bundled = cacheDir && Array.isArray(config.models) && config.models.length > 0 ? readBundled(bin) : null;
+  const catalogue = bundled ? buildCatalogue(bundled, config.models) : null;
+  // The tool output budget (launch-profile.js): below what the entry Codex runs on allows already.
+  const budget = toolBudget ? codexBudget({ shape: catalogueShape(bundled), args, env }) : null;
+  if (budget) {
+    overrides.push(budget.override);
+    notes.push(budget.note);
+  }
   if (catalogue) {
-    const dir = path.join(cacheDir, 'codex');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    configFile = path.join(dir, 'models.json');
-    fs.writeFileSync(configFile, `${JSON.stringify(catalogue)}\n`, { mode: 0o600 });
+    // A file of this launch's own (launch-files.js): two launches never share their model list.
+    configFile = writeLaunchFile(launchFile(path.join(cacheDir, 'codex'), 'models.json'), `${JSON.stringify(catalogue)}\n`);
     overrides.push(`model_catalog_json=${toml(configFile)}`);
   } else {
     notes.push('The model list of this Codex version could not be replaced, so /model still shows its own models. Use "hyai config set model <id>" to change the model.');
@@ -466,7 +482,7 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   return {
     command: bin,
     args: [...overrides.flatMap((o) => ['-c', o]), ...args],
-    env: { ...env, [KEY_ENV]: key, ...otlpEnv(telemetry, { key, agent: id }) },
+    env: { ...env, [keyEnv]: key, ...otlpEnv(telemetry, { key, agent: id }) },
     configFile,
     notes,
   };

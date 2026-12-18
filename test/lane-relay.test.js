@@ -53,16 +53,19 @@ test('the subscription\'s limit is a 429 that says so; an ordinary 429 is not', 
   assert.deepEqual(limitReached(200, { 'anthropic-ratelimit-unified-status': 'allowed' }, now), { reached: false, until: null });
 });
 
-test('the both-lanes launch is for Claude Code on HostYourAI with a seat and a Claude login of its own', () => {
-  const base = { agent: 'claude', kind: 'hostyourai', session: 'S-1', payAsYouGo: false, signedIn: true, env: {} };
+test('the both-lanes launch is for Claude Code on HostYourAI with a seat and a Claude login of its own, and only on opt-in', () => {
+  // A seat session sends every request to our router (18 Dec 2026): the own login joins only
+  // when the person asks for it with BLAST_OWN_LOGIN=1, never because a login is on the machine.
+  const base = { agent: 'claude', kind: 'hostyourai', session: 'S-1', payAsYouGo: false, signedIn: true, env: { BLAST_OWN_LOGIN: '1' } };
   assert.equal(ownLane(base), true);
+  assert.equal(ownLane({ ...base, env: {} }), false, 'a login on the machine is no opt-in');
+  for (const value of ['0', 'yes', 'true', '']) assert.equal(ownLane({ ...base, env: { BLAST_OWN_LOGIN: value } }), false, value);
   assert.equal(ownLane({ ...base, signedIn: null }), false, 'only a login hyai can see');
   assert.equal(ownLane({ ...base, signedIn: false }), false);
   assert.equal(ownLane({ ...base, session: null }), false, 'no seat');
   assert.equal(ownLane({ ...base, kind: 'own' }), false, 'a team router has its own route for this');
   assert.equal(ownLane({ ...base, agent: 'opencode' }), false);
   assert.equal(ownLane({ ...base, payAsYouGo: true }), false);
-  assert.equal(ownLane({ ...base, env: { BLAST_OWN_LOGIN: '0' } }), false, 'a switch to keep the session on the seat only');
 });
 
 test('the relay: a seat model goes to HostYourAI with the seat key, a Claude model to Anthropic with the own login, never crossed', async () => {
@@ -89,6 +92,9 @@ test('the relay: a seat model goes to HostYourAI with the seat key, a Claude mod
     assert.equal(own.headers['x-hyai-relay'], undefined);
     assert.equal(own.headers['x-blast-session'], undefined);
     assert.ok(!JSON.stringify(own.headers).includes(FAKE_KEY), 'the router key never goes to Anthropic');
+    // Every outbound call carries a trace (second read of 18 Dec 2026): the own lane too, a new one
+    // when Claude Code sent none; one it sent goes on as it came.
+    assert.match(own.headers.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     assert.equal(router.seen.length, 0);
 
     assert.equal((await send(SEAT)).status, 200);
@@ -100,11 +106,17 @@ test('the relay: a seat model goes to HostYourAI with the seat key, a Claude mod
     assert.equal(seat.headers.cookie, undefined);
     assert.ok(!JSON.stringify(seat.headers).includes(OWN_TOKEN), 'the Claude login never comes to HostYourAI');
     assert.equal(JSON.parse(seat.body).model, SEAT);
+    assert.match(seat.headers.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/, 'a seat request carries a trace, like every call to our services');
     assert.equal(anthropic.seen.length, 1);
+    const given = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01';
+    assert.equal((await send(SEAT, { traceparent: given })).status, 200);
+    assert.equal(router.seen[1].headers.traceparent, given, 'one the agent sent goes on as it came');
+    assert.equal((await send('claude-opus-5-5', { traceparent: given })).status, 200);
+    assert.equal(anthropic.seen[1].headers.traceparent, given);
 
     const odd = await fetch(`${relay.base}//evil.example/v1/messages`, { method: 'POST', headers: { 'x-hyai-relay': 'relay-token' }, body: '{}' });
     assert.equal(odd.status, 404);
-    assert.equal(anthropic.seen.length + router.seen.length, 2);
+    assert.equal(anthropic.seen.length + router.seen.length, 4);
   } finally {
     await relay.close();
     await anthropic.close();
@@ -221,3 +233,4 @@ test('the status line says the lane: your Claude first, then the seat\'s fast la
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+

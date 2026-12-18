@@ -6,6 +6,9 @@ import { autopilotLabel } from '../models.js';
 import { claudeEnv, correlationHeaders, telemetryNotes } from '../telemetry.js';
 import { HOSTYOURAI, routerKind } from '../routers.js';
 import { MCP_KEY_ENV, MCP_NAME } from '../mcp-servers.js';
+import { claudeProfile } from '../launch-profile.js';
+import { launchFile, writeLaunchFile } from '../launch-files.js';
+import { probeEnv } from '../probe-env.js';
 
 // Adapter for Claude Code (https://claude.com/claude-code), Anthropic's terminal
 // agent. It is proprietary software that you install and accept the terms of
@@ -86,7 +89,7 @@ export function findBinary(env = process.env) {
 
 /** Version string of the binary, or null when it does not answer. */
 export function version(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 20000 });
+  const res = spawnSync(bin, ['--version'], { env: probeEnv(), encoding: 'utf8', timeout: 20000 });
   if (res.status !== 0 || !res.stdout) return null;
   return res.stdout.trim().split('\n').pop().replace(/\s*\(Claude Code\)\s*$/i, '').trim() || null;
 }
@@ -129,7 +132,7 @@ function readableName(id) {
 function pickerRow(row, kind) {
   const context = windowOf(row);
   const label = row.display_name || readableName(row.id);
-  let source = kind === HOSTYOURAI ? 'HostYourAI router' : "your team's router";
+  let source = kind === HOSTYOURAI ? 'HostYourAI router' : kind === 'endpoint' ? 'your endpoint' : "your team's router";
   if (row.owned === true) source = row.own_key === true ? 'your own provider key' : 'your own dedicated instance';
   const parts = [];
   if (!label.toLowerCase().includes(String(row.id).toLowerCase())) parts.push(row.id);
@@ -401,10 +404,8 @@ export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args 
   let settingsArgs = [];
   let configFile = null;
   if (cacheDir && picker.length > 0) {
-    const dir = path.join(cacheDir, 'claude');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    configFile = path.join(dir, 'seat-settings.json');
-    fs.writeFileSync(configFile, `${JSON.stringify({ modelPicker: { options: picker, replaceBuiltInOptions: false } }, null, 2)}\n`, { mode: 0o600 });
+    configFile = launchFile(path.join(cacheDir, 'claude'), 'seat-settings.json');
+    writeLaunchFile(configFile, `${JSON.stringify({ modelPicker: { options: picker, replaceBuiltInOptions: false } }, null, 2)}\n`);
     settingsArgs = ['--settings', configFile];
     notes.push(`/model shows your Claude models and ${picker.length} of the team's; a team model runs on the team's models.`);
   }
@@ -445,8 +446,11 @@ export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args 
  * not know and leaves a Claude model's own window alone (code.claude.com/docs/en/model-config,
  * 16 Dec 2026), so a switch to the seat compacts in time and Claude keeps its 1M.
  */
-export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, context = null, args = [], env = process.env, cacheDir = null, cwd = process.cwd(), mcp = null }) {
+export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, context = null, args = [], env = process.env, cacheDir = null, cwd = process.cwd(), mcp = null, toolBudget = false }) {
   const notes = [];
+  // The quick wins (launch-profile.js): hint headers for the seat, never the attribution of the
+  // person's own Claude traffic; the watchdog, since every lane launch is on a seat.
+  const profile = claudeProfile({ env, cwd, router: false, seat: true, toolBudget });
   const rest = { ...env };
   // The router key stays with hyai and the relay: Claude Code here runs on the own login.
   delete rest.HYAI_API_KEY;
@@ -473,24 +477,25 @@ export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, c
   }
   let settingsArgs = [];
   if (cacheDir) {
-    const dir = path.join(cacheDir, 'claude');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = path.join(dir, 'lane-settings.json');
+    const file = launchFile(path.join(cacheDir, 'claude'), 'lane-settings.json');
     // The status line says which lane the session is on: your Claude, or the seat's fast lane until the reset.
     const self = process.argv[1] && fs.existsSync(process.argv[1]) ? `"${process.execPath}" "${process.argv[1]}"` : 'hyai';
     const settings = {
       modelPicker: { options: picker, replaceBuiltInOptions: false },
       ...(relay.stateFile ? { statusLine: { type: 'command', command: `${self} last --line --lane "${relay.stateFile}"` } } : {}),
+      ...profile.settings,
     };
-    fs.writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`, { mode: 0o600 });
+    writeLaunchFile(file, `${JSON.stringify(settings, null, 2)}\n`);
     settingsArgs = ['--settings', file];
   }
   const headers = joinHeaders(rest.ANTHROPIC_CUSTOM_HEADERS, `x-hyai-relay: ${relay.token}`);
+  notes.push(...profile.notes);
   return {
     command: bin,
     args: [...settingsArgs, ...mcpArgs(mcp), ...modelArgs, ...args],
     env: {
       ...rest,
+      ...profile.env,
       ANTHROPIC_BASE_URL: relay.base,
       ANTHROPIC_CUSTOM_HEADERS: headers,
       ...(context && rest.CLAUDE_CODE_MAX_CONTEXT_TOKENS === undefined ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(context) } : {}),
@@ -512,8 +517,11 @@ export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, c
  *
  * `oneModel` is false for a host that names the model per thread itself (T3 Code).
  */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, voice = null, oneModel = true, mcp = null }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, voice = null, oneModel = true, mcp = null, toolBudget = false, cwd = process.cwd() }) {
   const notes = [];
+  // The quick wins (launch-profile.js): the launch profile on the router, the watchdog on a seat,
+  // the tool output budgets when tool_budget says so.
+  const profile = claudeProfile({ env, cwd, router: true, seat: Boolean(telemetry && telemetry.session), toolBudget });
   // An Anthropic key in the shell would win over the token and send the
   // session to the wrong place with the wrong credential.
   const { ANTHROPIC_API_KEY: dropped, ...rest } = env;
@@ -553,16 +561,19 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   const claudeInReach = [named, main, ...team.map((o) => o.model), ...own.map((o) => o.model)].some(carriesClaude);
   const small1m = Boolean(context) && context < 1_000_000 && !claudeInReach;
 
-  if (cacheDir && picker.length > 0) {
-    const dir = path.join(cacheDir, 'claude');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    configFile = path.join(dir, 'settings.json');
+  // Written on every launch that has something to say in it: the picker, or a tool budget.
+  const budget = profile.settings;
+  if (cacheDir && (picker.length > 0 || Object.keys(budget).length > 0)) {
+    // A file of this launch's own (launch-files.js): two launches never share their settings.
+    configFile = launchFile(path.join(cacheDir, 'claude'), 'settings.json');
     // The status line names the model that answered the last request and who chose it
     // (Autopilot, a route step, or the person): `hyai last --line`, silent when it cannot tell.
     const self = process.argv[1] && fs.existsSync(process.argv[1]) ? `"${process.execPath}" "${process.argv[1]}"` : 'hyai';
-    fs.writeFileSync(configFile, `${JSON.stringify({ modelPicker: { options: picker, replaceBuiltInOptions: true }, statusLine: { type: 'command', command: `${self} last --line` } }, null, 2)}\n`, { mode: 0o600 });
+    const lineup = picker.length > 0 ? { modelPicker: { options: picker, replaceBuiltInOptions: true }, statusLine: { type: 'command', command: `${self} last --line` } } : {};
+    writeLaunchFile(configFile, `${JSON.stringify({ ...lineup, ...budget }, null, 2)}\n`);
     settingsArgs = ['--settings', configFile];
   }
+  notes.push(...profile.notes);
 
   // Telemetry goes to the router the session talks to, so it is exactly the
   // traffic that router is there for. Claude Code's own traffic is not: with
@@ -587,6 +598,7 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
     env: {
       ...(quiet ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } : {}),
       ...rest,
+      ...profile.env,
       ...(mcp && mcp.url ? { [MCP_KEY_ENV]: key } : {}),
       ANTHROPIC_BASE_URL: config.baseUrl,
       ...(voice ? voiceEnv(rest, voice, config) : { [KEY_ENV]: key }),
@@ -633,10 +645,10 @@ function voiceEnv(env, voice, config) {
 
 /**
  * The user's own custom headers are kept and ours added under them. x-hyai-* lines from the shell
- * are an outer hyai session's (its launch token), never meant for this router, and so is its
- * x-blast-session (its Blast session, never this one's). Any other header is the user's and stays.
+ * are an outer hyai session's (its launch token), never meant for this router, and so are its
+ * x-blast-session and x-blast-machine (its Blast session, never this one's). Any other header is the user's and stays.
  */
 function joinHeaders(existing, ours) {
-  const theirs = String(existing || '').split('\n').filter((l) => l.trim() && !/^\s*(x-hyai-|x-blast-session\s*:)/i.test(l));
+  const theirs = String(existing || '').split('\n').filter((l) => l.trim() && !/^\s*(x-hyai-|x-blast-(session|machine)\s*:)/i.test(l));
   return [...theirs, ...(ours ? [ours] : [])].join('\n') || null;
 }
