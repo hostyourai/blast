@@ -82,6 +82,7 @@ test('Codex: the gateway and the variable that holds the key, on the router and 
   const launch = codex.prepareLaunch({ bin: '/bin/codex', config, key: FAKE_KEY, env: {}, cacheDir: null, readBundled: () => null, mcp: { url: GATEWAY } });
   assert.ok(overrides(launch.args).includes(`mcp_servers.hyai.url="${GATEWAY}"`), launch.args.join(' '));
   assert.ok(overrides(launch.args).includes(`mcp_servers.hyai.bearer_token_env_var="${codex.KEY_ENV}"`));
+  assert.ok(overrides(launch.args).includes('mcp_optional_startup_grace_ms=10000'), 'the first question waits for the tools');
   assert.equal(launch.env[codex.KEY_ENV], FAKE_KEY);
   assert.ok(launch.args.every((a) => !a.includes(FAKE_KEY)));
   const seat = codex.prepareSeatLaunch({ bin: '/bin/codex', baseUrl: TEAM_ROUTER, key: ROUTE_KEY, env: {}, readBundled: () => null, mcp: { url: GATEWAY } });
@@ -161,3 +162,54 @@ for (const agent of ['claude', 'codex', 'opencode']) {
     }
   });
 }
+
+/** The router as it is, but its first `times` answers to /api/me fail the way `how` says. */
+function meFailsFirst(times, how) {
+  const seen = { me: 0 };
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith('/api/me') && (seen.me += 1) <= times) {
+      if (how === 'unreachable') throw new TypeError('fetch failed');
+      return new Response('{}', { status: how });
+    }
+    return fetch(url, init);
+  };
+  return { seen, fetchImpl };
+}
+
+async function runCodexWhile(times, how) {
+  const router = await mockRouter({ prefix: '/v1', acceptKey: ROUTE_KEY, me: meWithServers() });
+  const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: ROUTE_KEY, HYAI_TELEMETRY: 'off' });
+  try {
+    env.HYAI_AGENT_BIN = fakeBin(env, 'codex');
+    const { calls, spawnImpl } = fakeSpawn();
+    const err = sink();
+    const { seen, fetchImpl } = meFailsFirst(times, how);
+    assert.equal(await run(['codex'], { env, err, spawnImpl, fetchImpl }), 0, err.text());
+    return { seen, said: err.text(), gateway: calls[0].args.join(' ').includes('mcp_servers.hyai.url') };
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
+}
+
+for (const how of [503, 'unreachable']) {
+  test(`one failed read of the team at the start (${how}) does not cost the session its MCP servers`, async () => {
+    const { seen, said, gateway } = await runCodexWhile(1, how);
+    assert.equal(gateway, true, said);
+    assert.equal(seen.me, 2);
+    assert.doesNotMatch(said, /did not answer/);
+  });
+}
+
+test('a router that keeps failing starts the session and says the MCP servers are missing', async () => {
+  const { seen, said, gateway } = await runCodexWhile(9, 503);
+  assert.equal(gateway, false);
+  assert.equal(seen.me, 2, 'one more try, not a wait without end');
+  assert.match(said, /did not answer.*MCP servers.*start again/i);
+});
+
+test('a key the router refuses is not asked twice, and nothing is said about MCP servers', async () => {
+  const { seen, said } = await runCodexWhile(9, 403);
+  assert.equal(seen.me, 1);
+  assert.doesNotMatch(said, /did not answer/);
+});

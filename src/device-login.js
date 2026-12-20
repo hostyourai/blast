@@ -74,7 +74,8 @@ export async function browserLogin(baseUrl, {
   const url = deviceUrl(baseUrl, grant.user_code);
   const opened = openUrl(url);
   out.write(`${opened ? 'Your browser opens' : 'Open this page in a browser'}: ${url}\n`);
-  out.write(`Check that it shows the code ${grant.user_code}, sign in if asked, choose the team and approve.\n`);
+  // HostYourAI's page asks for no team; a router of a company's own does (hardening, 19 Dec 2026).
+  out.write(`Check that it shows the code ${grant.user_code}, sign in if asked and approve (choose the team first if the page asks for one).\n`);
   out.write('Waiting for the approval (Ctrl-C stops)...\n');
 
   let wait = interval * 1000;

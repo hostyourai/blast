@@ -54,7 +54,10 @@ const MAX_READ = 64 * 1024;
  * a time, and ten minutes in all (Claude Code's own request timeout), then the 429 goes to the
  * agent. A 409 is asked again three times, 2 s apart unless Retry-After says otherwise.
  */
-export const SEAT_LIMITS = { lineMs: 600_000, lineWaitMs: 3000, lineWaitCapMs: 60_000, conflictTries: 3, conflictWaitMs: 2000, conflictWaitCapMs: 10_000 };
+// readMs: how long the body of a busy, conflict or payment answer may take. The line limit is
+// only looked at after a whole answer, so a body that stalls halfway waited without end
+// (hardening, 19 Dec 2026).
+export const SEAT_LIMITS = { lineMs: 600_000, lineWaitMs: 3000, lineWaitCapMs: 60_000, conflictTries: 3, conflictWaitMs: 2000, conflictWaitCapMs: 10_000, readMs: 30_000 };
 
 const same = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 const zeros = (s) => /^0+$/.test(s);
@@ -142,16 +145,22 @@ function readBody(req) {
 
 /**
  * An answer of the router read for what it says (at most 64 KiB): { body, complete }. Past the
- * limit `body` is what was read and the rest of `got` is still to come. Rejects when it breaks off.
+ * limit `body` is what was read and the rest of `got` is still to come. Rejects when it breaks off,
+ * and when it is not whole within `ms` (then the request to the router is closed too).
  */
-function readAnswer(got, max = MAX_READ) {
+function readAnswer(got, max = MAX_READ, ms = 0) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     let done = false;
+    const timer = ms > 0 ? setTimeout(() => {
+      onError(Object.assign(new Error('the answer stalled'), { code: 'ETIMEDOUT' }));
+      got.destroy();
+    }, ms) : null;
     const finish = (then) => {
       if (done) return;
       done = true;
+      if (timer) clearTimeout(timer);
       got.off('data', onData);
       got.off('end', onEnd);
       got.off('error', onError);
@@ -190,8 +199,12 @@ function backHeaders(got) {
   return back;
 }
 
-/** Sends an answer read by readAnswer on: whole with its length, or what was read and then the rest. */
-function sendRead(read, got, res) {
+/**
+ * Sends an answer read by readAnswer on: whole with its length, or what was read and then the rest.
+ * The rest of a long one has `ms` to arrive as well (second reading, 19 Dec 2026): a body that
+ * stalls past what was read is cut off, both ways, instead of keeping the agent waiting.
+ */
+function sendRead(read, got, res, ms = 0) {
   if (res.headersSent || res.destroyed) return;
   const headers = backHeaders(got);
   if (read.complete) {
@@ -202,6 +215,12 @@ function sendRead(read, got, res) {
   }
   res.writeHead(got.statusCode, headers);
   res.write(read.body);
+  if (ms > 0) {
+    const timer = setTimeout(() => { got.destroy(); res.destroy(); }, ms);
+    const done = () => clearTimeout(timer);
+    got.once('end', done);
+    res.once('close', done);
+  }
   pipeTo(got, res);
 }
 
@@ -278,7 +297,7 @@ export async function forwardOnSeat({ send, res, onBusy = null, onSeat = null, s
     if (signal) signal.addEventListener('abort', cut, { once: true });
     let read;
     try {
-      read = await readAnswer(got);
+      read = await readAnswer(got, MAX_READ, lim.readMs);
     } finally {
       if (signal) signal.removeEventListener('abort', cut);
     }
@@ -310,7 +329,7 @@ export async function forwardOnSeat({ send, res, onBusy = null, onSeat = null, s
     if (stop && typeof onSeat === 'function') onSeat(stop);
     if (gone()) {
       got.destroy();
-    } else sendRead(read, got, res);
+    } else sendRead(read, got, res, lim.readMs);
     if (!stop || ![SEAT_CONFLICT, SEAT_ONE_MACHINE, SEAT_ENDED].includes(stop.kind)) return null;
     // What the relay answers every later request with: the router's whole answer, or its own.
     const body = read.complete ? read.body : Buffer.from(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', code: code || 'seat_conflict', message: 'Your Blast seat kept refusing this session (it is busy with another run), so blast stopped it.' } }));

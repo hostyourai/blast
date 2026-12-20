@@ -222,9 +222,16 @@ export function claudeEnv(t, { key, host, interval = null } = {}) {
   };
 }
 
-/** A TOML string literal for a Codex `-c key=value` override. */
-function toml(value) {
-  return JSON.stringify(String(value));
+/** Shared by the CLI overrides and the desktop file. Null clears an earlier launch's setting. */
+export function codexOtel(t) {
+  const values = {};
+  for (const [section, signal] of [['exporter', 'logs'], ['trace_exporter', 'traces'], ['metrics_exporter', 'metrics']]) {
+    values[`${section}.otlp-http.endpoint`] = t?.on ? `${t.endpoint}/v1/${signal}` : null;
+    values[`${section}.otlp-http.protocol`] = t?.on ? 'binary' : null;
+  }
+  values.log_user_prompt = t?.on ? t.content !== 'off' : null;
+  values.environment = t?.on && t.environment ? t.environment : null;
+  return values;
 }
 
 /**
@@ -237,16 +244,9 @@ function toml(value) {
  * list where `ps` would show it.
  */
 export function codexOverrides(t) {
-  if (!t || !t.on) return [];
-  const base = t.endpoint;
-  const out = [];
-  for (const [section, signal] of [['exporter', 'logs'], ['trace_exporter', 'traces'], ['metrics_exporter', 'metrics']]) {
-    out.push(`otel.${section}.otlp-http.endpoint=${toml(`${base}/v1/${signal}`)}`);
-    out.push(`otel.${section}.otlp-http.protocol=${toml('binary')}`);
-  }
-  out.push(`otel.log_user_prompt=${t.content === 'off' ? 'false' : 'true'}`);
-  if (t.environment) out.push(`otel.environment=${toml(t.environment)}`);
-  return out;
+  return Object.entries(codexOtel(t))
+    .filter(([, value]) => value !== null)
+    .map(([key, value]) => `otel.${key}=${JSON.stringify(value)}`);
 }
 
 /**

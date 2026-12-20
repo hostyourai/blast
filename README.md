@@ -26,11 +26,10 @@ blast
 </p>
 
 `blast` is a thin layer. It contains no agent of its own: it sets up the agent
-you already use (Claude Code, Codex, OpenCode, Pi, Hermes Agent or T3 Code) for
+you already use (Claude Code, Codex, ChatGPT desktop, OpenCode, Pi, Hermes Agent or T3 Code) for
 the HostYourAI router and starts it in the current folder. You keep your agent,
 its commands and your habits; every request to a model goes to the HostYourAI
-router in the EU. The first time, `blast setup` signs you in and checks that
-everything is in place.
+router in the EU. The first time, `blast` opens your browser to sign you in.
 
 Seats, plans and prices are on https://hostyourai.com/blast.
 
@@ -42,13 +41,171 @@ The same program also answers to `hyai`, its earlier name. Settings, variables
 and folders still carry that name (`~/.config/hyai`, `HYAI_API_KEY`), so both
 commands share one setup.
 
-## Requirements
+## Get started
 
-- A Mac or a Linux machine (on Windows: WSL). Nothing has to be installed
-  first: the installer brings its own Node.
-- The agent you want to use, installed by you (see "Another agent").
-- A HostYourAI account with a key, or a key for a router of your own (see
-  "Your own router").
+Five steps, from nothing to your coding agent on your seat. You need a Mac or a
+Linux machine (on Windows: WSL) and the agent you want to use, installed by
+you.
+
+### 1. Get your seat
+
+Buy Blast or Blast Pro on https://hostyourai.com/blast: press Get Blast. New
+here? Choose Sign up under the sign-in form, confirm your address from the mail
+we send and sign in again; the checkout then goes on with your plan, your
+country (a VAT number is optional) and the payment. "You can start coding now"
+means your seat is ready.
+
+Or accept an invitation. When someone gives you a seat, you get a mail. Sign in
+at HostYourAI with the address it was sent to (no account yet? create one with
+that address and confirm it), open your Blast page at
+https://hostyourai.com/app/blast and press Accept under Invitations. A seat
+someone gave you costs you nothing.
+
+### 2. Install blast
+
+```sh
+curl -fsSL https://hostyourai.com/cli/blast/install.sh | sh
+```
+
+Then open a new terminal: in the one you installed from, `blast` is not found
+yet (or run the `export PATH=...` line the installer prints). The installer's
+last lines suggest `blast login`; you can skip that, because `blast` signs you
+in the first time. The installer needs no root and brings its own Node;
+"Install" below says what it does.
+
+### 3. Run blast in your project
+
+```sh
+cd your-project
+blast
+```
+
+blast starts the coding agent it finds first: Claude Code, Codex, OpenCode,
+Pi, Hermes or T3 Code. With none installed, it says how to get one.
+
+### 4. Sign in
+
+The first time, blast opens your browser at HostYourAI. Sign in if asked,
+check that the page shows the same code as your terminal, tick the box and
+press Approve. The terminal notices within five seconds: blast stores a key
+named `blast on <your machine>`, says who you are signed in as and opens your
+agent on your seat's model. On a machine without a browser (over SSH, say),
+open the address blast prints on another device.
+
+### 5. Name your agent
+
+To choose the agent, name it:
+
+| Agent | Start it with |
+|---|---|
+| Claude Code | `blast run claude` |
+| Codex | `blast run codex` |
+| OpenCode | `blast run opencode` |
+| Pi | `blast run pi` |
+| Hermes Agent | `blast run hermes` |
+| T3 Code | `blast run t3` |
+
+Every agent runs on the same seat. `blast config set agent codex` makes one the
+default for a plain `blast`. You install each agent yourself; when one is
+missing, `blast run` prints its install command. "Agents in detail" below has
+what blast sets up in each.
+
+## Your Blast tab
+
+Your seat lives on your Blast page, https://hostyourai.com/app/blast:
+
+- **Your plan**: Blast or Blast Pro, the model it runs today, the next payment
+  and the command to start.
+- **Last 7 days**: your tokens, requests, runs, time to first token and speed,
+  with a bar per day for the last 14 days.
+- **Requests**: one line per request, newest first, for the last 14 days. It
+  shows the time, the harness (Claude Code, Codex and the others), the model,
+  tokens in, out and cached, time to first token, speed, whether it worked and
+  where it ran: your plan's cluster (Cluster 01, for one) or the shared
+  network. Open a line for the full numbers, the harness version and the trace
+  id. It shows what each request was, never what it said.
+- **Your box**: the cluster your plan runs on (Cluster 01, for one), whether it
+  is live and where it stands.
+- **Who uses this seat**: invite one person, withdraw an invitation or take the
+  seat back.
+- **Give a week, get a week**: your invite link. A friend's first week is free and they pay nothing today;
+  when their week starts, a paid seat of your own gets a week.
+- **Or name your agent**: the command that starts each agent.
+- **Invoices**, **Payment method** and **Cancel**, for your plan.
+
+## Questions
+
+### Fast lane and slow lane
+
+Fast lane by default, slow lane only when it's busy. Blast Pro always gets the
+fast lane.
+
+There is no token count and no weekly limit. Requests only wait when the box
+your plan runs on is full: then the week's heaviest users wait first, then the
+rest of Blast. Blast Pro never waits.
+
+### "Busy right now, you are in line."
+
+The box is full and your request waits its turn. blast waits and tries again
+by itself, so your agent sees no error, and the line shows at most once a
+minute. You do not have to do anything.
+
+### My agent says "prompt is too long"
+
+The conversation no longer fits the model's window, which is 262K tokens on
+Blast. The agent then compacts: it sums up the conversation so far and goes
+on. In a very old session even that summary may not fit. Then quit the agent
+and run `blast` again: the new session compacts on its own in time.
+
+### Switching agents
+
+Quit the one you are in and start another: `blast run codex`,
+`blast run claude` and so on. Your seat is the same in every agent, and you can
+run several side by side on one machine. `blast config set agent <agent>`
+changes which one a plain `blast` starts.
+
+### Signing out
+
+`blast logout` removes the key from this machine. The key itself stays in your
+account as `blast on <your machine>`: delete it on
+https://hostyourai.com/app/api-keys when you no longer use that machine. The
+next `blast` signs you in again.
+
+### More machines
+
+Install blast and sign in on each machine; each one gets its own key. A seat
+runs on one machine at a time. Moving to another machine is fine once the
+first is idle: close its sessions, or leave it for five minutes. With two
+machines in use at once, blast warns you first, and a day later the second
+machine is refused while the first goes on. Two people, or two machines at the
+same time, need two seats.
+
+### Cancelling
+
+Press Cancel at your plan on your Blast page. Your seat keeps working until the
+end of the period you paid, then it stops and nothing more is charged. On a
+seat someone gave you, Leave seat hands it back to them.
+
+### Invoices and VAT
+
+Prices include VAT, unless VAT is reverse charged. Your invoices are under
+Invoices on your Blast page, which opens Settings, Billing
+(https://hostyourai.com/app/settings?tab=billing). Your card and invoice
+address are under Payment method.
+
+### Giving a seat to a colleague
+
+At the seat on your Blast page, choose Invite someone and type their address.
+They get a mail with the same five steps, accept in their own account and code
+with their own key; the seat costs them nothing. Until they accept, the seat
+stays yours. Buying for a team? Add seats first, then invite one person per
+seat.
+
+### Something else does not work
+
+Run `blast doctor`: one line per check, with the fix. From blast 0.34.0 on,
+`blast fix <agent>` checks one agent and repairs it with you.
+Questions: info@hostyourai.com, or reply to the mail you got from us.
 
 ## Install
 
@@ -150,11 +307,11 @@ model list, nothing else) and only stored when the router accepts it. `blast
 login` signs in at hostyourai.com, also when another router was used before;
 `--router` and `HYAI_BASE_URL` choose another address.
 
-On a terminal, a router that offers sign-in in the browser gets it: `blast
-login` opens the router's approval page with a short code, you check the code,
-sign in if asked, choose the team and approve, and blast stores the key the
-router makes for you. A router without browser sign-in (hostyourai.com today)
-asks you to paste a key. `blast login --key`, a pipe or CI always paste a key.
+On a terminal you sign in in the browser: `blast login` opens the router's
+approval page with a short code, you check the code, sign in if asked (on a
+router of your own: choose the team) and approve, and blast stores the key the
+router makes for you. An older router without browser sign-in asks you to
+paste a key. `blast login --key`, a pipe or CI always paste a key.
 
 Each router and team you sign in to is kept. `blast whoami` lists them and
 `blast login --use <number or name>` switches to another one.
@@ -163,7 +320,7 @@ Each router and team you sign in to is kept. `blast whoami` lists them and
 endpoint (see "Your own endpoint") it signs out of the endpoint first: its key
 is removed and sessions start at your router sign-in again.
 
-## Blast seats
+## How a seat session works
 
 A Blast seat belongs to your HostYourAI account and covers coding sessions on
 the seat's model. Your ordinary HostYourAI key runs it: there is no separate
@@ -172,7 +329,7 @@ seat key. Seats and their prices are on https://hostyourai.com/blast.
 With a seat, a session you start with `blast` or `blast run <agent>`:
 
 - runs on your seat, in every agent (Claude Code, Codex, OpenCode, Pi,
-  Hermes Agent, T3 Code), and gives the seat back when it ends;
+  Hermes Agent, T3 Code, ChatGPT desktop), and gives the seat back when it ends;
 - starts on the seat's model;
 - lists the seat's model only, because that is what the seat covers. A
   machine of your own and a model you set yourself stay on the list.
@@ -270,23 +427,17 @@ blast run claude --pay-as-you-go
 ```
 <!-- /blast-unlimited -->
 
-## First session
+## Agents in detail
 
-```sh
-cd your-project
-blast
-```
-
-The first time, without a key, `blast` opens the browser to sign you in at
-HostYourAI, stores the key (named "blast on <your machine>") and starts. In a
-pipe or a script it says to run `blast login` instead. The agent is the one you
-chose (`blast config set agent claude`), else the first one installed of
-Claude Code, Codex, OpenCode, Pi, Hermes and T3 Code; with none installed, one
-line says how to get one. `blast run <agent>` names one (agy cannot carry a
-seat yet: it starts there only pay as you go), and `blast -c` continues the
-last session (in Codex: `codex resume --last`). Without a seat nothing starts:
-an account with no credit gets one line from HostYourAI on how to get a seat,
-one with credits the line on how to start pay as you go on purpose.
+`blast` starts the agent you chose (`blast config set agent claude`), else the
+first one installed of Claude Code, Codex, OpenCode, Pi, Hermes and T3 Code.
+`blast run <agent>` names one (agy cannot carry a seat yet: it starts there
+only pay as you go), and `blast -c` continues the last session (in Codex:
+`codex resume --last`). Without a key, `blast` signs you in first ("Get
+started"); in a pipe or a script it says to run `blast login` instead. Without
+a seat nothing starts: an account with no credit gets one line from HostYourAI
+on how to get a seat, one with credits the line on how to start pay as you go
+on purpose.
 
 `blast help` puts the start first; keys (`blast login --key`), routers,
 `--pay-as-you-go`, your own Claude login next to your seat
@@ -311,6 +462,7 @@ The model choice, the key and the warm-only rule are the same for every agent;
 blast run claude                        # Claude Code
 blast run claude -p "fix the failing test"
 blast run codex                         # Codex CLI
+blast run chatgpt                       # ChatGPT desktop on macOS
 blast run codex exec "fix the failing test"
 blast run opencode                      # the same as blast code
 blast run pi                            # Pi, with your own Pi setup and the router's models on top
@@ -340,6 +492,39 @@ router's. One thing to know in Claude Code: in its picker, Enter saves the
 choice as your default in your own `~/.claude/settings.json`, which your
 regular `claude` would then try to use. Press `s` to switch for this session
 only, or set a default with `blast config set model <id>`.
+
+### ChatGPT desktop on macOS
+
+Run `blast run chatgpt` or `hyai run chatgpt`. The first time, the app asks a few
+welcome questions: answer or skip them. No OpenAI account is needed. Leave the
+terminal open until you quit the app. Quitting returns your Blast seat.
+
+Use the Mac app with bundle ID `com.openai.codex` in `/Applications` or
+`~/Applications`. Set `HYAI_CHATGPT_APP` to the full path of a different
+installation of `ChatGPT.app`. To make this your default, run
+`blast config set agent chatgpt`. Then `blast doctor` checks the app version.
+
+Your usual ChatGPT window can stay open. Each router has its own chats and
+settings under `~/.local/share/hyai/chatgpt/` (or `$XDG_DATA_HOME/hyai/chatgpt/`).
+Use the same command to return to them after quitting. Only one launch can use
+a router profile at a time. Each launch refreshes the model list and team
+connectors. Only tools the router identifies as its own can get automatic
+approval from the launcher. Your choices in the app take precedence.
+
+The app receives the router key in its launch environment. The launcher keeps
+it out of generated settings, command arguments and the environment of commands
+the model runs. The credential helper gives those commands nothing. It reads
+only the launch environment and never looks up a saved key. A command running
+with your own permissions may still be able to access your Keychain or files.
+
+The private `app.log` holds the last run. Switching telemetry off comments out
+custom exporter tables in `config.toml` and tells you. You can recover those
+settings from the comments if you switch telemetry on again.
+
+Your old chats: ask ChatGPT for your data export (Settings, Data controls), then
+run `hyai chatgpt import <export.zip>`. Every chat becomes a file on your Mac.
+In the app, choose a project and pick the folder the command names. Nothing is
+sent anywhere by the import.
 
 ### Coming back to a session
 
@@ -540,6 +725,7 @@ Other commands:
 ```sh
 blast models          # models usable right now, with the router's prices
 blast doctor          # checks Node, key, router, models and the agent
+blast fix codex       # one agent does not quite work (blast 0.34.0 or later)
 blast config get      # show settings
 blast capacity        # measured load and speed of your team's own GPU box
 blast help
@@ -662,7 +848,8 @@ never sent there, and a HostYourAI key is refused as an endpoint key. A
 session on the endpoint has no seat and no telemetry, and asks HostYourAI
 nothing. OpenCode, Pi and Hermes speak the OpenAI API; Claude Code needs
 `/v1/messages` and Codex `/v1/responses` on the endpoint as well (Ollama has
-both). T3 Code and agy do not run on an endpoint. An address that is not on
+both). T3 Code, agy
+and the ChatGPT app do not run on an endpoint. An address that is not on
 this machine has to be `https://`.
 
 `blast login` without flags signs in at HostYourAI again and stops using the
@@ -715,7 +902,7 @@ notice in the router's Settings (Session notice); a team adds its own in
 Control: Teams, the team, Setup. When both are set, blast shows the company's
 notice above the team's.
 
-`blast`, `blast run claude`, `blast run codex`, `blast run opencode` and
+`blast`, `blast run claude`, `blast run codex`, `blast run chatgpt`, `blast run opencode` and
 `blast run t3` print the notice before the tool starts. When the team ticked
 "ask to confirm", you press Enter once per session to start. Without a
 terminal (a script, CI) the notice goes to stderr and the tool starts by
@@ -793,7 +980,7 @@ The settings:
 | `model` | The model `blast code` starts on, for example `zai-org/GLM-5.3`, or `hyai/auto` to let the router pick per request | your seat's model, else the best warm model |
 | `small_model` | The model the agent uses for small jobs such as session titles | a fast model from the small model list |
 | `base_url` | The router address (endpoint) blast and the agent talk to. Your key is sent here | `https://hostyourai.com/api/v1` |
-| `agent` | The agent blast starts: `opencode`, `codex`, `claude`, `pi`, `hermes`, `t3` or `agy` | the first one installed (`opencode` under the name hyai) |
+| `agent` | The agent blast starts: `opencode`, `codex`, `chatgpt` (macOS), `claude`, `pi`, `hermes`, `t3` or `agy` | the first one installed (`opencode` under the name hyai) |
 | `pay_as_you_go_fallback` | `on` lets a session start pay as you go under blast on an account without a seat. Never when the seat cannot be looked up, when Blast does not answer for the key, or for a seat holder (agy and T3 Code's app providers included): that takes `--pay-as-you-go` | `off`: the session stops and says why |
 | `tool_budget` | Caps what a tool hands back to the model: Bash output 12000 characters and MCP output 8000 tokens in Claude Code, 4000 tokens in Codex, 1000 lines or 16 KB in OpenCode 2 | on for Blast seat sessions only, while it is measured |
 | `endpoint` | An OpenAI-compatible endpoint of your own; set it with `blast login --endpoint <url>` | none |
@@ -889,6 +1076,60 @@ Two defaults that blast sets, and that a project config can change:
 
 If `OPENCODE_CONFIG` was already set in your shell, blast replaces it for the
 session and says so.
+
+## When an agent does not quite work: `blast fix`
+
+`blast fix` needs blast 0.34.0 or later; `blast --version` shows what you
+have, and `blast update` gets the newest.
+
+```sh
+blast fix codex       # or claude, opencode, pi, hermes, t3
+```
+
+blast checks that agent for your seat, one line per check: is it installed and
+does it answer with its version, are you signed in at HostYourAI with a key it
+takes, does your seat answer for this machine, do blast's own settings fit the
+seat, does the config blast hands the agent name the router, the seat's model
+and its context window (and no key), and does your seat answer one short test
+request.
+
+What is blast's own, blast repairs and says so: a key file other users could
+read (`chmod 600`), a saved model or small model that is not on your seat, a
+key HostYourAI refuses (you sign in again in the browser).
+
+Then it opens a coding agent on your seat with a task that holds those lines:
+the same agent when it can start and take a task, else Claude Code, Codex,
+OpenCode or Pi, in that order (`--with <agent>` picks one). That agent looks at
+the agent's own settings with you (a provider, base URL, model or key set
+there, a profile, a version that is too old), changes a file only after you
+agree and keeps a backup, and checks the result with one request. You approve
+its steps as in any session. It runs on your seat, so its requests are on the
+Blast page with your seat's other requests. Without a terminal (a script, a
+pipe) `blast fix` only checks.
+
+Nothing goes to HostYourAI beyond what a session on your seat sends anyway: no
+key, no file and no part of the task is sent anywhere else.
+
+### Fix my setup on the Blast page
+
+On the Blast page each agent has a Fix my setup button. It opens a terminal on
+your computer that runs `blast fix <agent>`, through a `blast://` link that
+blast sets up once, the first time it starts a session here, and says so:
+
+- **macOS**: a small app, Blast Link, in blast's data folder
+  (`~/.local/share/hyai/Blast Link.app`), made with `osacompile` and registered
+  for `blast://` links. It opens Terminal (or the app you open `.command` files
+  with) on a folder of blast's own.
+- **Linux**: a desktop entry, `~/.local/share/applications/blast-link.desktop`,
+  the default for `blast://` links, that opens your terminal.
+- **Windows**: blast runs under WSL, where a link from a browser does not
+  arrive; type `blast fix <agent>` instead.
+
+Your browser asks before it opens the link, and blast asks again before it
+checks anything. The link names only the agent: a link with anything else in it
+opens nothing. `blast link off` removes it and keeps it off, `blast link on`
+sets it up again, and `BLAST_NO_LINK=1` in your shell keeps it from being set
+up at all. The page always shows the command too.
 
 ## Using an EU only key
 
@@ -1010,7 +1251,7 @@ script itself (its `install.sh.sha256`) or, for an npm install, the tarball
 blast is made by HostYourAI B.V., Groningen, the Netherlands, and published
 under the MIT licence (`LICENSE`).
 
-blast contains no coding agent. Claude Code, Codex, OpenCode, Pi, Hermes Agent
+blast contains no coding agent. Claude Code, Codex, ChatGPT desktop, OpenCode, Pi, Hermes Agent
 and T3 Code are independent projects that you install yourself; they are not
 made by, endorsed by or affiliated with HostYourAI. Their licences, the note on
 Node.js (which the installer downloads from nodejs.org) and the note on the
@@ -1025,7 +1266,10 @@ where to send it.
 ## Troubleshooting
 
 Start with `blast doctor`. It prints a pass or FAIL line per check and exits
-non-zero when something fails.
+non-zero when something fails. When one agent does not quite work with your
+seat, `blast fix <agent>` (blast 0.34.0 or later) checks that
+agent and opens an agent that fixes it with you (see "When an agent does not
+quite work").
 
 - **"No router key found"**: run `blast login`, or set `HYAI_API_KEY`.
 - **"The router did not accept this key"**: the key was revoked or rotated, or

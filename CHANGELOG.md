@@ -11,6 +11,49 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 `hyai doctor` tells you when a newer version is out.
 
+## [0.34.0] - 2026-12-20
+
+### Added
+- `hyai run chatgpt` and `blast run chatgpt` open the ChatGPT desktop app on the
+  router, on a Mac: ordinary chats and Codex, next to your own ChatGPT, with chats
+  and settings of its own. No OpenAI account needed. The team's approved MCP
+  servers come along.
+- `hyai chatgpt import <export.zip>` turns your ChatGPT data export into a folder
+  of text files on your own machine, so the app can search your old chats.
+- `blast fix <agent>`, for an agent that does not quite work with your seat
+  (claude, codex, opencode, pi, hermes or t3). blast checks it, one line per
+  check: installed and answering with its version, your sign-in, your seat on
+  this machine, blast's own settings, the config blast hands the agent (the
+  router, the seat's model, its context window, and no key in a file), and
+  one short request on your seat. It repairs what is its own: a key file other
+  users could read, a saved model that is not on your seat, a key HostYourAI
+  refuses (you sign in again in the browser). Then it opens a coding agent on
+  your seat with a task that holds what it found: the same agent when it can
+  start, else Claude Code, Codex, OpenCode or Pi. That agent looks at the
+  agent's own settings with you, changes a file only after you agree and
+  keeps a backup, and checks the result with one request. `--with <agent>`
+  picks the agent that helps. Without a terminal it only checks.
+- Fix my setup on the Blast page opens `blast fix <agent>` in a terminal on
+  your computer, through a `blast://` link that blast sets up once on a Mac or
+  a Linux desktop, the first time it starts a session there, and says so. The
+  link names only the agent, and blast asks before it checks anything.
+  `blast link off` removes it, `blast link on` sets it up again,
+  `BLAST_NO_LINK=1` keeps it from being set up. `blast doctor` says whether it
+  is on.
+
+### Fixed
+- One failed answer from your router at the start no longer costs the session your
+  team's MCP servers: hyai asks once more, and says so when that did not help.
+- In ChatGPT and Codex the first question of a chat waits up to 10 seconds for the
+  tools of your team. Codex gave up after one second, so one slow server left the
+  first answer without any of them.
+- On a Blast seat, a busy answer from the router whose body stalls halfway no
+  longer keeps your agent waiting without end: after 30 seconds blast gives up
+  on it, closes the request and your agent gets an error it can retry.
+- The browser sign-in no longer tells you to choose a team on HostYourAI,
+  where the page asks for none; on a router of your own it still says to
+  choose the team when the page asks.
+
 ## [0.33.0] - 2026-12-18
 
 ### Added

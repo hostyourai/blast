@@ -15,7 +15,8 @@ export function fixtureRows() {
 export function tempEnv(extra = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hyai-test-'));
   // HYAI_T3_APP=browser: a test never opens the T3 Code app installed on the machine running it.
-  return { HOME: home, PATH: '', HYAI_KEYSTORE: 'file', HYAI_T3_APP: 'browser', ...extra };
+  // BLAST_NO_LINK=1: nor sets up the blast:// link (link.js) on it.
+  return { HOME: home, PATH: '', HYAI_KEYSTORE: 'file', HYAI_T3_APP: 'browser', BLAST_NO_LINK: '1', ...extra };
 }
 
 export function cleanup(env) {
@@ -48,15 +49,18 @@ export function allFiles(dir) {
  * `blast` is the body of GET {prefix}/blast/me (the seats of the key); without
  * it Blast is not on there and both Blast paths are a 404. `device` switches the browser sign-in
  * on (POST /api/device/code and /api/device/token): the approval hands out the accepted key.
+ * `chat` answers POST {prefix}/chat/completions with { status, body } (blast fix's test request);
+ * those requests are recorded with their headers.
  */
-export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, status = null, prefix = '/api/v1', me = null, blast = null, blastStatus = null, blastBody = null, device = false } = {}) {
+export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, status = null, prefix = '/api/v1', me = null, blast = null, blastStatus = null, blastBody = null, device = false, chat = null } = {}) {
   const seen = [];
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     const session = req.headers['x-blast-session'];
     const machine = req.headers['x-blast-machine'];
-    seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization || null, ...(session ? { session } : {}), ...(machine ? { machine } : {}), ...(body ? { body } : {}) });
+    const completion = req.method === 'POST' && req.url === `${prefix}/chat/completions`;
+    seen.push({ method: req.method, url: req.url, authorization: req.headers.authorization || null, ...(session ? { session } : {}), ...(machine ? { machine } : {}), ...(body ? { body } : {}), ...(completion && chat ? { headers: { ...req.headers } } : {}) });
     res.setHeader('content-type', 'application/json');
     if (device && req.method === 'POST' && req.url === '/api/device/code') {
       res.writeHead(200);
@@ -83,6 +87,9 @@ export async function mockRouter({ rows = fixtureRows(), acceptKey = FAKE_KEY, s
     } else if (req.method === 'POST' && req.url === `${prefix}/blast/runs/end` && blast) {
       res.writeHead(200);
       res.end(JSON.stringify({ ok: true }));
+    } else if (completion && chat) {
+      res.writeHead(chat.status || 200);
+      res.end(JSON.stringify(chat.body || {}));
     } else if (req.method === 'GET' && req.url === '/api/me' && me) {
       res.writeHead(200);
       res.end(JSON.stringify(me));

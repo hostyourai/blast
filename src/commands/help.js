@@ -14,6 +14,7 @@ Start
 Other agents
   hyai run claude       the same in Claude Code
   hyai run codex        the same in Codex
+  hyai run chatgpt      the ChatGPT desktop app (Mac), next to your own; old chats: hyai chatgpt import <export.zip>
   hyai run opencode     the same in OpenCode
   hyai run pi           the same in Pi
   hyai run hermes       the same in Hermes Agent, with your own Hermes config
@@ -36,9 +37,8 @@ Settings and checks
   hyai config           your team, route and key from the router, then every setting
   hyai whoami           your account, team, route and key, and your other sign-ins
   hyai doctor           check the setup
-  hyai update           install the newest hyai (--check: only look)
+  hyai update           install the newest hyai (--check: only look; hyai --version: the one you have)
   hyai mcp              the config that connects Claude Code to Control on your router
-  hyai --version
 
 Every setting with examples: hyai help settings   Questions: info@hostyourai.com
 `;
@@ -54,7 +54,8 @@ Examples:
   HYAI_BASE_URL=https://acme.route.hostyourai.com hyai    another router, this session only
 
 Environment: HYAI_API_KEY (wins over the stored key), HYAI_BASE_URL (wins over
-             base_url), HYAI_AGENT_BIN (path of the agent binary)
+             base_url), HYAI_AGENT_BIN (path of the agent binary),
+             HYAI_CHATGPT_APP (path to ChatGPT.app on macOS)
 
 Files: settings in ~/.config/hyai/config.json (no secret in it), the key in
        ~/.config/hyai/auth.json (mode 0600), or in the keychain on macOS
@@ -82,7 +83,11 @@ function blastSections() {
       ['blast -c', 'continue the last session'],
       ['blast login', 'sign in in the browser, once'],
     ] },
-    { title: 'Agents', rows: agents.map((id) => [`blast run ${id}`, `the same in ${getAdapter(id).displayName}`]) },
+    { title: 'Agents', rows: [
+      ...agents.map((id) => [`blast run ${id}`, `the same in ${getAdapter(id).displayName}`]),
+      // Fix my setup on the Blast page opens this one (19 Dec 2026).
+      ['blast fix <agent>', "check and repair an agent's setup, with an agent's help"],
+    ] },
     { title: 'Account', rows: [
       ['blast whoami', 'your account and your Blast seats'],
       ['blast models', 'the models you can use, with prices'],
@@ -99,6 +104,7 @@ function blastSections() {
       ['blast config', 'your settings (blast help settings: with examples)'],
       ['blast capacity', 'load and speed of your own GPU box now'],
       ['blast mcp', 'connects Claude Code to Control on your router'],
+      ['blast link off', 'Fix my setup on the Blast page stops opening blast here'],
     ],
     // Pay as you go is the way around the seat, on purpose (17 Dec 2026): advanced, like a key.
     // The own Claude login next to the seat is an opt-in too (18 Dec 2026).

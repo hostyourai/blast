@@ -54,3 +54,15 @@ test('the last poll is before the code expires: none at the deadline, and the wa
   assert.deepEqual(short.polls, [5000]);
   assert.deepEqual(short.sleeps, [5000, 2000], 'the last wait is what is left');
 });
+
+// Walking the Blast journey (hardening, 19 Dec 2026): the approval page on HostYourAI asks for no
+// team, so "choose the team and approve" sent a new buyer looking for a step that is not there. A
+// router of a company's own does ask for one; the line says so only as an "if".
+test('the line under the address says to approve, and to choose a team only if the page asks', async () => {
+  const r = router({ device_code: 'dev-1', user_code: 'ABCD-EFGH', expires_in: 10, interval: 5 });
+  await assert.rejects(browserLogin(BASE, r.io), /expired/);
+  const text = r.io.out.text();
+  assert.match(text, /Check that it shows the code ABCD-EFGH, sign in if asked and approve/);
+  assert.match(text, /if the page asks for one/);
+  assert.doesNotMatch(text, /choose the team and approve/);
+});

@@ -33,6 +33,7 @@ import { modelSwitchFor } from '../model-switch.js';
 import { NO_AGENT, getSeatLine, pickAgent, signInFirst } from '../first-run.js';
 import { ENDPOINT_KEY_ENV, NO_KEY, activeEndpoint, endpointEnv, endpointKey, endpointKeyFrom, endpointModels } from '../endpoint.js';
 import { toolBudgetOn } from '../launch-profile.js';
+import { ensureLink } from '../link.js';
 import { PAY_AS_YOU_GO, endSession, fallbackOn, listOnSeat, lookupSeats, namedOffSeat, payAsYouGoCommand, providerEscapes, seatModelIds, seatNotes, sessionFor, startOnSeat, takePayAsYouGo } from '../blast.js';
 
 /**
@@ -54,7 +55,32 @@ export async function run(args, io = {}) {
   return launchAgent(name, rest, io);
 }
 
-async function launchAgent(name, givenArgs, {
+// Check the app before sign-in. The browser can change which router to lock.
+async function launchAgent(name, args, io) {
+  const env = io.env || process.env;
+  // On your own endpoint the launch itself says which agents run there.
+  if ((name || loadSettings(env).agent) !== 'chatgpt' || activeEndpoint(env)) return startAgent(name, args, io);
+  const chosen = getAdapter('chatgpt');
+  const bin = chosen.findBinary(env);
+  if (!bin) throw new UserError(chosen.installHint, 127);
+  let unlock;
+  const reserveDesktop = (settings) => {
+    unlock = chosen.lockProfile(settings.base_url, env);
+    return { bin, signIn: readSignIn(env, settings) };
+  };
+  const spawnImpl = (...params) => {
+    const child = (io.spawnImpl || spawn)(...params);
+    if (child.pid) unlock.track(child.pid);
+    return child;
+  };
+  try {
+    return await startAgent(chosen.id, args, { ...io, spawnImpl }, reserveDesktop);
+  } finally {
+    unlock?.();
+  }
+}
+
+async function startAgent(name, givenArgs, {
   env = process.env,
   err = process.stderr,
   fetchImpl,
@@ -80,7 +106,9 @@ async function launchAgent(name, givenArgs, {
   openUrl,
   sleep,
   hostname,
-} = {}) {
+  // The blast:// link for Fix my setup on the Blast page (link.js): set up once, at a person's start.
+  linkImpl = ensureLink,
+}, reserveDesktop = null) {
   // Under its second name, on a terminal: the Blast logo before the session (blast-logo.js), and on
   // a colour terminal the start in aligned lines instead of the sentence (blast-look.js).
   if (program === 'blast' && isSession(givenArgs)) err.write(logoFor(err, env));
@@ -90,8 +118,7 @@ async function launchAgent(name, givenArgs, {
   // --pay-as-you-go is hyai's own word too (blast.js): this launch is on the shared router, not on a Blast seat.
   const { args: typedArgs, payAsYouGo } = takePayAsYouGo(sessionArgs);
   let args = typedArgs;
-  // Bare blast (first-run.js): the agent the person chose, else the first one installed; then,
-  // without a key, the browser sign-in, and the launch goes on. hyai is unchanged.
+  // Bare blast uses the chosen agent or the first installed one.
   const blastStart = program === 'blast' && isSession(args);
   const agentName = name || (blastStart ? pickAgent(env) : null);
   if (blastStart && !agentName) throw new UserError(NO_AGENT, 127);
@@ -102,17 +129,22 @@ async function launchAgent(name, givenArgs, {
     return launchEndpoint(endpoint, adapter, continueIn(adapter, continueLast, args), { env, err, spawnImpl, fetchImpl, cwd, styled });
   }
   if (blastStart) await signInFirst({ env, err, interactive, fetchImpl, openUrl, sleep, hostname });
+  if (blastStart && interactive) linkImpl({ env, err });
   const settings = loadSettings(env);
+  const desktop = reserveDesktop?.(settings);
   const chosen = getAdapter(agentName || settings.agent);
   args = continueIn(chosen, continueLast, args);
   const kind = routerKind(settings.base_url);
   // A team router says what this key gives each agent, and the notice its team or company wants
   // shown before every session (one GET /api/me). The notice comes first, before anything starts.
-  const found = kind === OWN ? resolveKey(env) : null;
+  const found = kind === OWN ? desktop?.signIn || resolveKey(env) : null;
   // The key fits the address before it goes anywhere (review of 17 Dec 2026): a HostYourAI key
   // never reaches another address, not even its /api/me, and "Nothing was sent" is then true.
   if (found) assertKeyFits(found.key, settings, env);
-  const me = found ? await fetchMe(settings.base_url, found.key, fetchImpl ? { fetchImpl } : {}) : null;
+  const me = found ? await fetchMe(settings.base_url, found.key, {
+    ...(fetchImpl ? { fetchImpl } : {}),
+    onTrouble: () => err.write('hyai code: your router did not answer about your team, so any MCP servers of your team are missing in this session. Start again to get them.\n'),
+  }) : null;
   if (found) await showNotice(currentNotice({ me, baseUrl: settings.base_url, key: found.key, env }), { agent: chosen.displayName, err, input });
   // A newer hyai (update.js): said to a person at a terminal, never to a script or a pipe.
   if (err.isTTY && isSession(args)) err.write(await updateNote({ baseUrl: settings.base_url, env, fetchImpl }) || '');
@@ -122,8 +154,7 @@ async function launchAgent(name, givenArgs, {
   const board = !boardOn ? null : offBoard
     ? (launch) => keepOffBoard(launch, { agent: chosen.id, baseUrl: settings.base_url, key: found.key, fetchImpl })
     : (launch, telemetry, ownLogin = false) => onBoard(launch, { agent: chosen.id, baseUrl: settings.base_url, key: found.key, telemetry, err, fetchImpl, gitImpl, cwd, ownLogin, input });
-  // The team's MCP servers (mcp-servers.js): one address on the router, handed to every agent
-  // that takes an MCP server for one session.
+  // The team gateway belongs to the sign-in that supplied /api/me.
   const mcp = found ? mcpFrom(me, settings.base_url) : null;
   if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, settings, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, agent: name, seatLookupSleep, program, seatRelayImpl });
   const seatCapable = typeof chosen.prepareSeatLaunch === 'function';
@@ -145,7 +176,7 @@ async function launchAgent(name, givenArgs, {
   // seats' models are usable in it, and it starts on one unless the person chose a model.
   // The sign-in is read once, here, where the plan read it before: the seats, the plan and the
   // telemetry settings are all of this one read, whatever another terminal switches meanwhile.
-  const signIn = readSignIn(env);
+  const signIn = desktop?.signIn || readSignIn(env);
   const blast = await withBlastSession(telemetryFor({ settings: signIn.settings, env, baseUrl: signIn.settings.base_url }), { ...signIn, fetchImpl, payAsYouGo, agent: name, sleep: seatLookupSleep, env });
   const { me: blastMe, note: lookupNote } = blast;
   // An agent that cannot carry the seat (agy: no session header in its requests) runs pay as you go.
@@ -162,7 +193,7 @@ async function launchAgent(name, givenArgs, {
   if (program === 'blast' && !payAsYouGo) stopWithoutSeat(blast, signIn.settings, name);
   const adapter = getAdapter(agentName || listed.settings.agent);
 
-  const bin = adapter.findBinary(env);
+  const bin = desktop?.bin || adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);
 
   const started = telemetry.session ? startOnSeat(listed, seats, listed.settings) : { plan: listed, note: null };
@@ -223,7 +254,7 @@ async function launchAgent(name, givenArgs, {
     // An agent whose model requests come from another process (Hermes's gateway) gets a relay to
     // the router, open from here until the agent exits or the launch fails.
     relay = ownRelay ? await adapter.startSession({ bin, config, key: plan.key, args: session.args, env, telemetry, mode: 'router', ...(telemetry.session ? { onBusy: busy, onSeat: signals.onSeat, relayImpl: (o) => seatRelayImpl({ ...o, ...seatOpts, headers: { ...o.headers, ...seatOpts.headers } }) } : {}) }) : null;
-    const launch = adapter.prepareLaunch({ bin, config, key: via.key, args: session.args, env, cacheDir: cacheDir(env), telemetry: via.telemetry, voice: voice && voice.voice, relay, mcp: adapter.mcpGateway ? mcp : null, toolBudget: toolBudgetOn(plan.settings, Boolean(telemetry.session)), strict: Boolean(telemetry.session), ...(cwd ? { cwd } : {}) });
+    const launch = await adapter.prepareLaunch({ bin, config, fetchImpl, routerUrl: plan.settings.base_url, key: via.key, args: session.args, env, cacheDir: cacheDir(env), telemetry: via.telemetry, voice: voice && voice.voice, relay, mcp: adapter.mcpGateway ? mcp : null, toolBudget: toolBudgetOn(plan.settings, Boolean(telemetry.session)), strict: Boolean(telemetry.session), ...(cwd ? { cwd } : {}) });
     // On a seat the router key is the relay's alone: a variable of the shell that holds it
     // (HYAI_API_KEY, OPENAI_API_KEY, a header line) reaches the agent with the relay's token in its
     // place, so no config can send it elsewhere. Hermes too, behind its own relay (second read).
@@ -271,7 +302,7 @@ async function launchAgent(name, givenArgs, {
  * endpoint.
  */
 async function launchEndpoint(endpoint, adapter, args, { env, err, spawnImpl, fetchImpl, cwd, styled = false }) {
-  if (typeof adapter.prepareCompositeLaunch === 'function' || adapter.id === 'agy') {
+  if (typeof adapter.prepareCompositeLaunch === 'function' || ['agy', 'chatgpt'].includes(adapter.id)) {
     throw new UserError(`${adapter.displayName} does not run on your own endpoint. On it: claude, codex, opencode, pi or hermes. Back to HostYourAI: hyai login`);
   }
   const bin = adapter.findBinary(env);
@@ -843,13 +874,31 @@ export async function seatTeamModels(baseUrl, key, fetchImpl) {
   }
 }
 
+function spawnAgent(spawnImpl, launch) {
+  const { command, args, env, logFile } = launch;
+  if (!logFile) return spawnImpl(command, args, { stdio: 'inherit', env });
+  // Open without truncating, including on relaunch. Check the descriptor we pass to the app.
+  const { O_WRONLY, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  let fd;
+  try {
+    fd = fs.openSync(logFile, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o600);
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1) throw new UserError('Expected a private regular file for app.log.');
+    fs.fchmodSync(fd, 0o600);
+    fs.ftruncateSync(fd);
+    return spawnImpl(command, args, { stdio: ['ignore', fd, fd], env });
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 // How long an agent the seat stopped gets to end on its own before it is ended (second read of
 // 18 Dec 2026): one that ignores SIGTERM would keep the session open on answers that only stop it.
 const STOP_GRACE_MS = 10_000;
 
 export function runChild(spawnImpl, launch, onChild = null, { graceMs = STOP_GRACE_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(launch.command, launch.args, { stdio: 'inherit', env: launch.env });
+    const child = spawnAgent(spawnImpl, launch);
     let running = true;
     let grace = null;
     // Who may stop the agent while it runs: the seat (seat-signals.js), never after it is gone.
@@ -882,24 +931,21 @@ export function runChild(spawnImpl, launch, onChild = null, { graceMs = STOP_GRA
       process.removeListener('SIGHUP', onHup);
     };
 
-    const done = () => {
-      if (typeof launch.cleanup === 'function') launch.cleanup();
-    };
     child.on('error', (e) => {
       running = false;
       if (grace !== null) clearTimeout(grace);
       cleanup();
-      done();
       reject(new UserError(`Could not start ${launch.command}: ${e.message}`));
     });
     child.on('exit', (status, signal) => {
       running = false;
       if (grace !== null) clearTimeout(grace);
       cleanup();
-      done();
-      // What the launch still has to say to the router (the team board's card) goes out first.
-      const settled = typeof launch.settled === 'function' ? Promise.resolve().then(() => launch.settled()).catch(() => {}) : Promise.resolve();
-      settled.then(() => resolve(signal ? 1 : status ?? 0));
+      resolve(signal ? 1 : status ?? 0);
     });
+  }).finally(async () => {
+    // The board card can already be open when starting the child throws.
+    launch.cleanup?.();
+    try { await launch.settled?.(); } catch { /* best effort */ }
   });
 }

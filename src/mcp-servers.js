@@ -10,6 +10,11 @@ export const MCP_KEY_ENV = 'HYAI_MCP_KEY';
 /** The server's name in the agent: its tools show as mcp__hyai__<server>__<tool> in Claude Code. */
 export const MCP_NAME = 'hyai';
 
+export function routerTools(mcp) {
+  if (!Array.isArray(mcp?.router_tools)) return [];
+  return mcp.router_tools.filter((name) => typeof name === 'string' && /^hyai__[a-z0-9_]+$/.test(name));
+}
+
 /**
  * The gateway for this key, from GET /api/me, or null. The address is always the router's own
  * origin: the key never goes to another address, whatever an answer names.
@@ -20,7 +25,9 @@ export function mcpFrom(me, baseUrl) {
   const servers = Number.isInteger(m.servers) ? m.servers : 0;
   if (servers < 1) return null;
   try {
-    return { url: `${new URL(baseUrl).origin}/v1/mcp`, servers };
+    const gateway = { url: `${new URL(baseUrl).origin}/v1/mcp`, servers };
+    if (Array.isArray(m.router_tools)) gateway.router_tools = m.router_tools;
+    return gateway;
   } catch {
     return null;
   }

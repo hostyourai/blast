@@ -80,13 +80,20 @@ function toml(value) {
 }
 
 /**
+ * How long the first question of a chat waits for the team's tools. Codex waits 1 second and then
+ * leaves them out of that question; the gateway asks every server of the team first, and one slow
+ * server takes longer than that (20 Dec 2026, ChatGPT 26.1212 with a server of 3 seconds).
+ */
+export const MCP_GRACE_MS = 10000;
+
+/**
  * The team's MCP servers for this session: a streamable HTTP server whose Bearer
  * token Codex reads from KEY_ENV, the variable that already holds the key (checked on codex-cli
  * 0.169.0: `codex -c ... mcp list` shows it with "Bearer token").
  */
 function mcpOverrides(mcp) {
   if (!mcp || !mcp.url) return [];
-  return [`mcp_servers.hyai.url=${toml(mcp.url)}`, `mcp_servers.hyai.bearer_token_env_var=${toml(KEY_ENV)}`];
+  return [`mcp_optional_startup_grace_ms=${MCP_GRACE_MS}`, `mcp_servers.hyai.url=${toml(mcp.url)}`, `mcp_servers.hyai.bearer_token_env_var=${toml(KEY_ENV)}`];
 }
 
 /** Codex takes one model per session; the small model is not used. */
@@ -97,8 +104,8 @@ export function buildConfig({ baseUrl, models = [], autopilot = null, model }) {
 }
 
 /** The agent's own bundled catalogue, or null. It is only read for its shape. */
-export function bundledCatalogue(bin) {
-  const res = spawnSync(bin, ['debug', 'models', '--bundled'], { env: probeEnv(), encoding: 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 });
+export function bundledCatalogue(bin, env = process.env) {
+  const res = spawnSync(bin, ['debug', 'models', '--bundled'], { env: probeEnv(env), encoding: 'utf8', timeout: 20000, maxBuffer: 32 * 1024 * 1024 });
   if (res.status !== 0 || !res.stdout) return null;
   try {
     const parsed = JSON.parse(res.stdout);

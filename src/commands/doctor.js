@@ -11,10 +11,11 @@ import { getAdapter } from '../adapters/index.js';
 import { announcedBaseUrl, compareVersions, fetchLatest } from '../update.js';
 import { VERSION } from '../version.js';
 import { conflicts, readManaged as readManagedFile, snippetLines } from '../managed-settings.js';
+import { linkCommand, linkState } from '../link.js';
 
 const MIN_NODE_MAJOR = 20;
 
-export async function doctor(_args, { env = process.env, out = process.stdout, fetchImpl, nodeVersion = process.versions.node, readManaged = readManagedFile } = {}) {
+export async function doctor(_args, { env = process.env, out = process.stdout, fetchImpl, nodeVersion = process.versions.node, readManaged = readManagedFile, program = 'hyai', platform = process.platform, linkCommand: command = linkCommand(env) } = {}) {
   let failed = false;
   const pass = (text) => out.write(`pass  ${text}\n`);
   const fail = (text) => {
@@ -130,6 +131,14 @@ export async function doctor(_args, { env = process.env, out = process.stdout, f
     } catch (e) {
       fail(e.message);
     }
+  }
+
+  // 4a. Fix my setup on the Blast page (link.js): whether its blast:// link opens blast here. Never a failure.
+  if (program === 'blast') {
+    const state = linkState({ env, platform, command });
+    if (state === 'on') pass('Fix my setup on the Blast page opens hyai fix here (a blast:// link)');
+    else if (state === 'off') skip('Fix my setup on the Blast page does not open blast here (switched off). On: hyai link on');
+    else if (state !== 'unsupported') out.write('note  Fix my setup on the Blast page does not open blast here yet. Set it up: hyai link on\n');
   }
 
   // 4b. Claude Code's managed settings (a company's MDM): they win over what hyai passes. A

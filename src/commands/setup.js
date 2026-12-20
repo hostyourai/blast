@@ -9,6 +9,7 @@ Next:
   hyai                start the coding agent in this folder
   hyai run claude     the same in Claude Code
   hyai run codex      the same in Codex
+  hyai run chatgpt    ChatGPT desktop on macOS
   hyai last           the model that answered, and why
   hyai help           every command
 `;

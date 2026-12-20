@@ -61,7 +61,7 @@ export const SETTING_HELP = {
     'give its address; its root or /ui page works too. HYAI_BASE_URL wins.',
   ],
   agent: [
-    'The agent hyai starts: opencode (default), codex, claude, pi, hermes, agy or t3 (T3 Code).',
+    'The agent hyai starts: opencode (default), codex, chatgpt (macOS), claude, pi, hermes, agy or t3 (T3 Code).',
     'You install the agent yourself.',
   ],
   telemetry: [
@@ -145,13 +145,17 @@ export function writeFile(data, env = process.env, file = configFile(env)) {
   const dir = configDir(env);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.chmodSync(dir, 0o700);
-  const target = linkTarget(file);
+  writeAtomic(linkTarget(file), `${JSON.stringify(data, null, 2)}\n`);
+}
+
+/** Replace a private file in an existing directory without exposing a partial write. */
+export function writeAtomic(target, text, mode = 0o600) {
   const tmp = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
-  const fd = fs.openSync(tmp, 'wx', 0o600);
+  const fd = fs.openSync(tmp, 'wx', mode);
   try {
     try {
-      fs.writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`);
-      fs.fchmodSync(fd, 0o600);
+      fs.writeFileSync(fd, text);
+      fs.fchmodSync(fd, mode);
     } finally {
       fs.closeSync(fd);
     }

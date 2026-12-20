@@ -2,6 +2,7 @@ import { UserError } from './errors.js';
 import { VERSION } from './version.js';
 import { OWN, keyPageUrl, routerKind } from './routers.js';
 import { cleanRouterText } from './format.js';
+import { routerTools } from './mcp-servers.js';
 
 const TIMEOUT_MS = 15000;
 
@@ -65,19 +66,37 @@ export async function fetchAccess(baseUrl, key, opts = {}) {
   return accessFrom(await fetchMe(baseUrl, key, opts));
 }
 
-/** GET /api/me of a team router as it answered, or null when it did not (unreachable, refused, older). Never throws. */
-export async function fetchMe(baseUrl, key, { fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) {
+/**
+ * GET /api/me of a team router as it answered, or null when it did not (unreachable, refused, older).
+ * A session gets the team's MCP servers and notice from this one read, so a router that is just
+ * restarting is asked once more; `onTrouble` hears when that did not help either. A refused key,
+ * an older router and one that already took the whole timeout are not asked again. Never throws.
+ */
+export async function fetchMe(baseUrl, key, { onTrouble = null, retryMs = 500, ...opts } = {}) {
+  let read = await readMe(baseUrl, key, opts);
+  if (read.trouble === 'brief') {
+    await new Promise((done) => { setTimeout(done, retryMs); });
+    read = await readMe(baseUrl, key, opts);
+  }
+  if (read.trouble) onTrouble?.();
+  return read.body ?? null;
+}
+
+async function readMe(baseUrl, key, { fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) {
   try {
     const res = await fetchImpl(`${new URL(baseUrl).origin}/api/me`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': `hyai-code/${VERSION}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
-    const body = cleanRouterText(await res.json());
-    return body && typeof body === 'object' ? body : null;
-  } catch {
-    return null;
+    if (!res.ok) return { trouble: res.status >= 500 ? 'brief' : null };
+    const raw = await res.json();
+    const body = cleanRouterText(raw);
+    // Cleaning terminal controls must never turn a different tool into an approved name.
+    if (Array.isArray(raw?.mcp?.router_tools)) body.mcp.router_tools = routerTools(raw.mcp);
+    return { body: body && typeof body === 'object' ? body : null };
+  } catch (e) {
+    return { trouble: e?.name === 'TimeoutError' ? 'timeout' : 'brief' };
   }
 }
 

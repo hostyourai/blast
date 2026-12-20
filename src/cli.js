@@ -1,3 +1,4 @@
+import { desktopAuth } from './adapters/chatgpt.js';
 import { VERSION } from './version.js';
 import { UserError } from './errors.js';
 import { login, logout } from './commands/login.js';
@@ -12,11 +13,14 @@ import { mcp } from './commands/mcp.js';
 import { setup } from './commands/setup.js';
 import { whoami } from './commands/whoami.js';
 import { board } from './commands/board.js';
+import { chatgpt } from './commands/chatgpt.js';
 import { capacity } from './commands/capacity.js';
+import { fix } from './commands/fix.js';
+import { link } from './commands/link.js';
 import { renameText, renamed } from './program-name.js';
 import { sessionLook } from './blast-look.js';
 
-const COMMANDS = { setup, login, logout, models, last, code, run, config, doctor, whoami, help, update, mcp, board, capacity };
+const COMMANDS = { setup, login, logout, models, last, code, run, config, doctor, whoami, help, update, mcp, board, capacity, fix, link, chatgpt };
 /** The commands by name: what "hyai" is followed by where it is the command typed (program-name.js). */
 export const COMMAND_NAMES = Object.keys(COMMANDS);
 
@@ -43,6 +47,7 @@ export function parse(argv) {
  * (program-name.js). The commands are the same; what they print names the one that was typed.
  */
 export async function main(argv, io = {}) {
+  if (argv[0] === '_chatgpt-auth') return desktopAuth(argv.slice(1), io);
   const { program = 'hyai', ...rest } = io;
   if (program === 'hyai') return dispatch(argv, { ...rest, program });
   // Under blast a session's lines are quiet on a colour terminal (blast-look.js), after the renaming.

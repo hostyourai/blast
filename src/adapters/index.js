@@ -1,4 +1,5 @@
 import * as opencode from './opencode.js';
+import * as chatgpt from './chatgpt.js';
 import * as codex from './codex.js';
 import * as claude from './claude.js';
 import * as pi from './pi.js';
@@ -23,7 +24,7 @@ import { UserError } from '../errors.js';
 // A host of other agents (T3 Code) has `seatAgents` and `prepareCompositeLaunch` instead; see
 // launchComposite in commands/code.js.
 
-const ADAPTERS = { [opencode.id]: opencode, [codex.id]: codex, [claude.id]: claude, [pi.id]: pi, [hermes.id]: hermes, [t3.id]: t3, [agy.id]: agy };
+const ADAPTERS = { [opencode.id]: opencode, [codex.id]: codex, [chatgpt.id]: chatgpt, [claude.id]: claude, [pi.id]: pi, [hermes.id]: hermes, [t3.id]: t3, [agy.id]: agy };
 
 export function getAdapter(name) {
   const adapter = ADAPTERS[name];

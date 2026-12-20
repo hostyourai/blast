@@ -23,8 +23,8 @@ import { askLine } from './prompt.js';
 
 const LEVELS = ['presence', 'live', 'memory'];
 /** The router's name for each agent. */
-const HARNESS = { claude: 'claude-code', codex: 'codex', opencode: 'opencode', t3: 't3-code' };
-const LABEL = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', 't3-code': 'T3 Code', cursor: 'Cursor' };
+const HARNESS = { claude: 'claude-code', codex: 'codex', chatgpt: 'codex', opencode: 'opencode', t3: 't3-code' };
+const LABEL = { 'claude-code': 'Claude Code', codex: 'Codex', 'chatgpt-desktop': 'ChatGPT desktop', opencode: 'OpenCode', 't3-code': 'T3 Code', cursor: 'Cursor' };
 const SHOWN = 5;
 
 /** The board level of the team this key belongs to, from GET /api/me; `off` when it cannot tell. */
@@ -176,7 +176,7 @@ export async function sessionContext({ baseUrl, key, id, body, fetchImpl = globa
   }
 }
 
-const HYAI_BIN = fileURLToPath(new URL('../bin/hyai.js', import.meta.url));
+export const HYAI_BIN = fileURLToPath(new URL('../bin/hyai.js', import.meta.url));
 const EDIT_TOOLS = 'Edit|Write|MultiEdit|NotebookEdit';
 
 /**
@@ -218,7 +218,7 @@ function withHooks(launch, agent, { id, baseUrl, ownLogin, root }) {
 }
 
 /** One word of a shell command line: a path with a space, a quote or a dollar stays one path. */
-function shellWord(s) {
+export function shellWord(s) {
   return process.platform === 'win32' ? `"${s}"` : `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 

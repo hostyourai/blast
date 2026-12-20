@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { Readable } from 'node:stream';
 import zlib from 'node:zlib';
-import { forwardOnSeat, modelProblem, retryAfterMs, startSeatRelay, traceContext } from '../src/seat-relay.js';
+import { SEAT_LIMITS, forwardOnSeat, modelProblem, retryAfterMs, startSeatRelay, traceContext } from '../src/seat-relay.js';
 import { SEAT_CONFLICT, SEAT_ONE_MACHINE, seatSignals } from '../src/seat-signals.js';
 import { BUSY_LINE, busyNotice } from '../src/busy.js';
 import { FAKE_KEY } from './helpers.js';
@@ -438,6 +438,73 @@ test('an agent that hangs up before the answer, or during a stalled busy answer,
       await new Promise((ok) => { server.close(() => ok()); server.closeAllConnections(); });
     }
   }
+});
+
+// A busy answer whose headers arrive and whose body then stalls was read without end: the ten
+// minute line limit is only looked at after a whole answer, so the agent waited until the
+// connection died (hardening, 19 Dec 2026, second reader). The read has a limit of its own.
+test('a busy answer that stalls halfway is given up after the read limit: the agent gets a 502 and the router request closes', async () => {
+  let closedUp = null;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    closedUp = new Promise((resolve) => res.on('close', () => resolve(!res.writableEnded)));
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '1' });
+    res.write('{"error":{"code":"in_');
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const relay = await startSeatRelay({ baseUrl: `http://127.0.0.1:${server.address().port}/api/v1`, key: FAKE_KEY, agentKey: TOKEN, seatModels: [SEAT], ownerOf: me, sleep: async () => {}, limits: { readMs: 150 } });
+  try {
+    const got = await Promise.race([
+      post(relay.base, '/messages', { authorization: `Bearer ${TOKEN}` }, { model: SEAT }),
+      new Promise((ok) => setTimeout(() => ok({ status: 'still waiting' }), 3000)),
+    ]);
+    assert.equal(got.status, 502);
+    assert.match(JSON.parse(got.body).error.message, /could not reach your seat/);
+    assert.equal(await Promise.race([closedUp, new Promise((ok) => setTimeout(() => ok('still open'), 2000))]), true, 'the router request is closed');
+  } finally {
+    await relay.close();
+    await new Promise((ok) => { server.close(() => ok()); server.closeAllConnections(); });
+  }
+});
+
+// Second reading, 19 Dec 2026: a busy answer longer than what the relay reads for its code
+// (64 KiB) is passed on as it comes; one that stalls after that point kept the agent waiting too.
+test('a busy answer longer than 64 KiB that stalls after it is cut off at the read limit as well', async () => {
+  let closedUp = null;
+  const server = http.createServer((req, res) => {
+    req.resume();
+    closedUp = new Promise((resolve) => res.on('close', () => resolve(!res.writableEnded)));
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '1' });
+    res.write('{"error":{"code":"in_line","pad":"' + 'x'.repeat(70 * 1024));
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const relay = await startSeatRelay({ baseUrl: `http://127.0.0.1:${server.address().port}/api/v1`, key: FAKE_KEY, agentKey: TOKEN, seatModels: [SEAT], ownerOf: me, sleep: async () => {}, limits: { readMs: 150 } });
+  try {
+    const ended = await Promise.race([
+      new Promise((resolve) => {
+        const req = http.request(new URL(`${relay.base}/messages`), { method: 'POST', headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' } }, (res) => {
+          res.on('data', () => {});
+          res.on('end', () => resolve('ended'));
+          res.on('error', () => resolve('cut'));
+          res.on('aborted', () => resolve('cut'));
+          res.on('close', () => resolve('cut'));
+        });
+        req.on('error', () => resolve('cut'));
+        req.end(JSON.stringify({ model: SEAT }));
+      }),
+      new Promise((ok) => setTimeout(() => ok('still waiting'), 3000)),
+    ]);
+    assert.notEqual(ended, 'still waiting', 'the agent is not left waiting');
+    assert.equal(await Promise.race([closedUp, new Promise((ok) => setTimeout(() => ok('still open'), 2000))]), true, 'the router request is closed');
+  } finally {
+    await relay.close();
+    await new Promise((ok) => { server.close(() => ok()); server.closeAllConnections(); });
+  }
+});
+
+test('the read limit of a busy answer is a seat limit with a default', () => {
+  assert.equal(typeof SEAT_LIMITS.readMs, 'number');
+  assert.ok(SEAT_LIMITS.readMs >= 10_000 && SEAT_LIMITS.readMs <= SEAT_LIMITS.lineMs);
 });
 
 // A request waiting in line while another request stops the session (a 409 that did not

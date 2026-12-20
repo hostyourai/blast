@@ -60,8 +60,7 @@ export function requireKey(env = process.env) {
  * The sign-in a launch runs on, read in one go: the settings, the key, and where the key came
  * from. A key never goes to the other kind of router.
  */
-export function readSignIn(env = process.env) {
-  const settings = loadSettings(env);
+export function readSignIn(env = process.env, settings = loadSettings(env)) {
   const { key, source } = requireKey(env);
   assertKeyFits(key, settings, env);
   return { settings, key, source };
