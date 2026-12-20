@@ -11,6 +11,54 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 `hyai doctor` tells you when a newer version is out.
 
+## [Unreleased]
+
+## [0.35.0] - 2026-12-20
+
+### Added
+- `hyai run claude-desktop` and `blast run claude-desktop` open Claude Desktop on
+  the router, on a Mac, next to your own Claude and with chats and settings of its
+  own. It runs the Claude models your router holds a key for, and says so when
+  there are none. The team's approved MCP servers come along.
+- `hyai run deepseek` and `blast run deepseek` start DeepSeek Harness on the router,
+  in the browser or with `headless` for one task.
+- `hyai run conductor` and `blast run conductor` start Conductor on the router, on a
+  Mac, with Claude Code and Codex.
+- `hyai budget` and `blast budget` show what is left per model and when it resets,
+  when your router has a budget for you, your key or your team. Claude Code and Pi
+  show it under the prompt; other agents print it once at the start.
+- `hyai config set subagent_models on` lets subagents in Claude Code and Codex choose
+  one of your team's models, for example a cheaper one for a small job.
+- Device management: IT can set the router, the team and the agent on every machine
+  with one file, and lock them. `hyai config` and `hyai doctor` show what is managed.
+  See "Device management for IT" in the README.
+
+### Changed
+- Each sign-in remembers the router it belongs to. With `HYAI_BASE_URL` on another
+  router, hyai no longer sends your stored key there: it stops and says where to
+  sign in. A key in `HYAI_API_KEY` works as before.
+
+### Fixed
+- `hyai run codex` on your own ChatGPT login no longer takes `gpt-oss-120b`
+  for one of OpenAI's own models because of its name. It is an open model,
+  and it runs on your router.
+- `hyai run codex` on your own ChatGPT login refuses to start when Codex's
+  `chatgpt_base_url` points at the router's own address. With that setting,
+  Codex 0.165 and later send every turn to the workspace address ChatGPT
+  names for your account, past the router and with your router key. The
+  message names the file or the `-c` setting to remove. A profile
+  (`-p name`), a key in quotes and the short `-cname=value` count too. Codex's default
+  (chatgpt.com) was never affected: checked on Codex 0.165.0, 0.177.4, 0.178.0
+  and the Codex desktop app's 0.178.0-alpha.5, every turn, compaction and
+  image stays on the router.
+- `--private` always means private. When the router did not say whether your team has
+  a Board, hyai started the session without keeping it off. It now asks the Board, and
+  does not start when there is no answer.
+- `hyai update` works on a machine where `blast` came from its own installer.
+  npm refused the update there because the name `blast` was taken
+  (`EEXIST`). hyai now replaces its own folder and leaves that `blast` alone;
+  update that one with `blast update`.
+
 ## [0.34.0] - 2026-12-20
 
 ### Added

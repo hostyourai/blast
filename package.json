@@ -1,6 +1,6 @@
 {
   "name": "@hostyourai/code",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "description": "blast: run your own coding agent (Claude Code, Codex, OpenCode, Pi, Hermes Agent, T3 Code, Antigravity CLI) on open models hosted in Europe, through HostYourAI. Also runs as hyai.",
   "private": true,
   "type": "module",
@@ -30,7 +30,7 @@
     "node": ">=20"
   },
   "scripts": {
-    "test": "node --test test/launch-mode.test.js test/models.test.js test/opencode-config.test.js test/keystore.test.js test/commands.test.js test/update.test.js test/routers.test.js test/router-key.test.js test/telemetry.test.js test/seat-model.test.js test/last.test.js test/voice.test.js test/launch-token.test.js test/t3.test.js test/pi.test.js test/voice-bridge.test.js test/codex-voice-relay.test.js test/account.test.js test/managed-settings.test.js test/session-notice.test.js test/test-list.test.js test/terminal-text.test.js test/claude-picker.test.js test/board.test.js test/capacity.test.js test/resume-hint.test.js test/hermes.test.js test/mcp-gateway.test.js test/blast.test.js test/blast-cli.test.js test/lane-relay.test.js test/agy.test.js test/blast-logo.test.js test/blast-screens.test.js test/seat-lookup.test.js test/machine.test.js test/busy-line.test.js test/model-switch.test.js test/first-run.test.js test/endpoint.test.js test/launch-profile.test.js test/key-isolation.test.js test/pay-consent.test.js test/login-state.test.js test/device-grant.test.js test/seat-signals.test.js test/seat-relay.test.js test/seat-strict.test.js test/fix.test.js test/link.test.js test/chatgpt.test.js test/chatgpt-import.test.js",
+    "test": "node --test test/launch-mode.test.js test/models.test.js test/opencode-config.test.js test/keystore.test.js test/commands.test.js test/update.test.js test/routers.test.js test/router-key.test.js test/telemetry.test.js test/seat-model.test.js test/last.test.js test/voice.test.js test/launch-token.test.js test/t3.test.js test/pi.test.js test/voice-bridge.test.js test/codex-voice-relay.test.js test/account.test.js test/managed-settings.test.js test/session-notice.test.js test/test-list.test.js test/terminal-text.test.js test/claude-picker.test.js test/board.test.js test/capacity.test.js test/resume-hint.test.js test/hermes.test.js test/mcp-gateway.test.js test/blast.test.js test/blast-cli.test.js test/lane-relay.test.js test/agy.test.js test/blast-logo.test.js test/blast-screens.test.js test/seat-lookup.test.js test/machine.test.js test/busy-line.test.js test/model-switch.test.js test/first-run.test.js test/endpoint.test.js test/launch-profile.test.js test/key-isolation.test.js test/pay-consent.test.js test/login-state.test.js test/device-grant.test.js test/seat-signals.test.js test/seat-relay.test.js test/seat-strict.test.js test/fix.test.js test/link.test.js test/chatgpt.test.js test/chatgpt-import.test.js test/codex-seat-discovery.test.js test/organisation.test.js test/sign-in.test.js test/claude-desktop.test.js test/deepseek-conductor.test.js test/budget.test.js test/subagents.test.js",
     "test:monorepo": "node --test test/install-script.test.js test/blast-install-script.test.js"
   }
 }

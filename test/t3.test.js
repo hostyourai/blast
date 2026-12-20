@@ -711,7 +711,7 @@ test('hyai run t3 with the app, a Blast seat and the stored opt-in: the app gets
   }
 });
 
-test('hyai run t3 with the app and a Blast seat: a sign-in that changes meanwhile stops the launch before the app gets anything', async () => {
+test('hyai run t3 with the app and a Blast seat: a switch during launch leaves the app on the original sign-in', async () => {
   const first = await mockRouter({ blast: { kind: 'payg', models: [SEAT_ONLY], seats: [seatOn(SEAT_ONLY)] } });
   const other = `${FAKE_KEY}-other`;
   const second = await mockRouter({ acceptKey: other });
@@ -728,10 +728,14 @@ test('hyai run t3 with the app and a Blast seat: a sign-in that changes meanwhil
     };
     let opened = 0;
     const appRunImpl = async () => { opened += 1; return { status: 0, stdout: '' }; };
-    await assert.rejects(run(['t3'], { env, err: sink(), spawnImpl, fetchImpl, input: ttyInput(''), appRunImpl }), /The sign-in on this computer changed while this session was starting\. Start it again\./);
-    assert.equal(calls.length, 0);
-    assert.equal(opened, 0, 'the app was not opened');
-    assert.ok(!fs.existsSync(path.join(env.HOME, '.t3', 'userdata', 'settings.json')), 'the app got no providers of another sign-in');
+    assert.equal(await run(['t3'], { env, err: sink(), spawnImpl, fetchImpl, input: ttyInput(''), desktopImpl: async () => true, appRunImpl }), 0);
+    assert.equal(env.HYAI_BASE_URL, second.baseUrl, 'the switch happened');
+    assert.equal(calls.length, 1, 'the T3 server of this session runs here, on the seat');
+    assert.equal(opened, 0, 'the app got no providers');
+    assert.ok(!fs.existsSync(path.join(env.HOME, '.t3', 'userdata', 'settings.json')));
+    assert.ok(!JSON.stringify(calls[0].options.env).includes(FAKE_KEY), 'neither key reaches the agents: the seat relay has the first');
+    assert.ok(first.seen.every((r) => r.authorization === `Bearer ${FAKE_KEY}`));
+    assert.equal(second.seen.length, 0);
   } finally {
     await first.close();
     await second.close();
@@ -785,28 +789,27 @@ test('hyai run t3 without a seat: Pi inside T3 starts where the session starts, 
   }
 });
 
-test('hyai run t3 with a Blast seat: the seats are read with the key T3 is started with, and a sign-in that changes meanwhile stops the launch', async () => {
+test('hyai run t3 with a Blast seat: the seats and the agent keep the original sign-in across a switch', async () => {
   const first = await mockRouter({ blast: { kind: 'payg', models: [SEAT_ONLY], seats: [seatOn(SEAT_ONLY)] } });
   const other = `${FAKE_KEY}-other`;
   const second = await mockRouter({ acceptKey: other, blast: { kind: 'payg', models: [], seats: [] } });
   const env = tempEnv({ HYAI_BASE_URL: first.baseUrl, HYAI_API_KEY: FAKE_KEY, HYAI_TELEMETRY: 'off' });
   try {
-    const bin = fakeT3(env);
-    // The switch lands between the launch's own read of the key and the read of the seats
-    // (the binary is looked up in between): the seats are still asked with the launch's key.
-    let looked = 0;
-    Object.defineProperty(env, 'HYAI_AGENT_BIN', { enumerable: true, configurable: true, get() {
-      looked += 1;
-      if (looked === 2) Object.assign(env, { HYAI_BASE_URL: second.baseUrl, HYAI_API_KEY: other });
-      return bin;
-    } });
+    env.HYAI_AGENT_BIN = fakeT3(env);
+    const fetchImpl = (url, init) => {
+      if (String(url).endsWith('/blast/me')) Object.assign(env, { HYAI_BASE_URL: second.baseUrl, HYAI_API_KEY: other });
+      return fetch(url, init);
+    };
     const { calls, spawnImpl } = fakeSpawn();
-    await assert.rejects(run(['t3', '--port', '4000'], { env, err: sink(), spawnImpl }), /The sign-in on this computer changed while this session was starting\. Start it again\./);
-    assert.ok(looked >= 2, 'the switch happened');
-    assert.equal(calls.length, 0, 'T3 was not started');
-    assert.deepEqual(first.seen.filter((r) => r.url.endsWith('/blast/me')).map((r) => r.authorization), [`Bearer ${FAKE_KEY}`], 'the seats of the key the launch runs with');
-    assert.ok(!first.seen.some((r) => r.authorization === `Bearer ${other}`), 'the second key never reaches the first router');
-    assert.ok(![...first.seen, ...second.seen].some((r) => r.method === 'POST'));
+    assert.equal(await run(['t3', '--port', '4000'], { env, err: sink(), spawnImpl, fetchImpl }), 0);
+    assert.equal(env.HYAI_BASE_URL, second.baseUrl, 'the switch happened');
+    assert.equal(calls.length, 1);
+    assert.ok(!JSON.stringify(calls[0].options.env).includes(FAKE_KEY), 'neither key reaches T3: the seat relay has the first');
+    assert.ok(!JSON.stringify(calls[0].options.env).includes(second.baseUrl));
+    assert.ok(first.seen.some((r) => r.url.endsWith('/blast/me')));
+    assert.ok(first.seen.some((r) => r.url.endsWith('/blast/runs/end')));
+    assert.ok(first.seen.every((r) => r.authorization === `Bearer ${FAKE_KEY}`));
+    assert.equal(second.seen.length, 0);
   } finally {
     cleanup(env);
     await first.close();

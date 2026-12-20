@@ -2,9 +2,12 @@ import * as opencode from './opencode.js';
 import * as chatgpt from './chatgpt.js';
 import * as codex from './codex.js';
 import * as claude from './claude.js';
+import * as claudeDesktop from './claude-desktop.js';
 import * as pi from './pi.js';
 import * as hermes from './hermes.js';
 import * as t3 from './t3.js';
+import * as deepseek from './deepseek.js';
+import * as conductor from './conductor.js';
 import * as agy from './agy.js';
 import { UserError } from '../errors.js';
 
@@ -15,6 +18,8 @@ import { UserError } from '../errors.js';
 //   buildConfig({ baseUrl, models, autopilot, model, smallModel }) -> object
 //   prepareLaunch({ bin, config, key, args, env, cacheDir })
 //                              -> { command, args, env, configFile, notes }
+//   choosePlan(plan, access)   optional: the plan on the models this agent can run, or a UserError
+//   lockProfile(baseUrl, env)  optional, a desktop app: one window per router, checked first
 //   startSession({ bin, config, key, args, telemetry })   optional, async: what must run next
 //                              to the agent for the session (Hermes's relay to the router);
 //                              handed to prepareLaunch as `relay` and closed when the agent exits
@@ -24,7 +29,7 @@ import { UserError } from '../errors.js';
 // A host of other agents (T3 Code) has `seatAgents` and `prepareCompositeLaunch` instead; see
 // launchComposite in commands/code.js.
 
-const ADAPTERS = { [opencode.id]: opencode, [codex.id]: codex, [chatgpt.id]: chatgpt, [claude.id]: claude, [pi.id]: pi, [hermes.id]: hermes, [t3.id]: t3, [agy.id]: agy };
+const ADAPTERS = { [opencode.id]: opencode, [codex.id]: codex, [chatgpt.id]: chatgpt, [claude.id]: claude, [claudeDesktop.id]: claudeDesktop, [pi.id]: pi, [hermes.id]: hermes, [t3.id]: t3, [agy.id]: agy, [deepseek.id]: deepseek, [conductor.id]: conductor };
 
 export function getAdapter(name) {
   const adapter = ADAPTERS[name];

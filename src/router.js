@@ -82,11 +82,11 @@ export async function fetchMe(baseUrl, key, { onTrouble = null, retryMs = 500, .
   return read.body ?? null;
 }
 
-async function readMe(baseUrl, key, { fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) {
+async function readMe(baseUrl, key, { fetchImpl = globalThis.fetch, timeoutMs = 5000, session = null } = {}) {
   try {
     const res = await fetchImpl(`${new URL(baseUrl).origin}/api/me`, {
       method: 'GET',
-      headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': `hyai-code/${VERSION}` },
+      headers: { ...(session ? { 'x-claude-code-session-id': session } : {}), Authorization: `Bearer ${key}`, Accept: 'application/json', 'User-Agent': `hyai-code/${VERSION}` },
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) return { trouble: res.status >= 500 ? 'brief' : null };

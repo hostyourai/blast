@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { resolveKey } from '../keystore.js';
+import { readSignIn } from '../session.js';
 import { UserError } from '../errors.js';
 import { gitFacts, gitLine, sessionContext } from '../board.js';
 import { terminalText } from '../format.js';
@@ -147,11 +147,11 @@ async function hook(io) {
   if (!body || quiet(env, id)) return 0;
   let found = null;
   try {
-    found = resolveKey(env);
+    // The card belongs to the original team router, even after a profile switch.
+    found = readSignIn(env, { base_url: `${new URL(baseUrl).origin}/v1` });
   } catch {
     return 0;
   }
-  if (!found) return 0;
   // An edit waits a second at most, a prompt two and a half.
   const ask = (b, timeoutMs) => sessionContext({ baseUrl, key: found.key, id, body: b, fetchImpl: io.fetchImpl, timeoutMs });
   const answer = await ask(body, body.event === 'prompt' ? 2500 : 1000);

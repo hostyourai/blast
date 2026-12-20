@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { UserError } from '../errors.js';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { dataDir, homeDir } from '../paths.js';
+import { dataDir, executable, homeDir } from '../paths.js';
 import { AUTOPILOT_ID } from '../preferences.js';
 import { autopilotLabel, routerOf } from '../models.js';
 import { correlationMap } from '../telemetry.js';
@@ -72,23 +72,14 @@ export const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'ma
 
 const BIN_NAME = process.platform === 'win32' ? 'pi.cmd' : 'pi';
 
-function isExecutable(file) {
-  try {
-    fs.accessSync(file, fs.constants.X_OK);
-    return fs.statSync(file).isFile();
-  } catch {
-    return false;
-  }
-}
-
 /** Path of the agent binary, or null. HYAI_AGENT_BIN wins, then PATH, then the installer's own folder. */
 export function findBinary(env = process.env) {
-  if (env.HYAI_AGENT_BIN) return isExecutable(env.HYAI_AGENT_BIN) ? env.HYAI_AGENT_BIN : null;
+  if (env.HYAI_AGENT_BIN) return executable(env.HYAI_AGENT_BIN) ? env.HYAI_AGENT_BIN : null;
   const dirs = (env.PATH || '').split(path.delimiter).filter(Boolean);
   dirs.push(path.join(homeDir(env), '.pi', 'agent', 'bin'));
   for (const dir of dirs) {
     const candidate = path.join(dir, BIN_NAME);
-    if (isExecutable(candidate)) return candidate;
+    if (executable(candidate)) return candidate;
   }
   return null;
 }
@@ -256,16 +247,18 @@ export function launchEnv({ dir, key, env = process.env }) {
  * read from Pi's environment as a literal, which every Pi takes (0.73 sends "$HYAI_API_KEY" as
  * it is, 1.7 sends a bare name as it is).
  */
-export function extensionSource(provider, headers = {}, keyEnv = KEY_ENV, seat = null) {
+export function extensionSource(provider, headers = {}, keyEnv = KEY_ENV, seat = null, budgetFile = null) {
   const { apiKey: _reference, ...rest } = provider;
   const config = { ...rest, ...(Object.keys(headers).length > 0 ? { headers } : {}) };
   return [
     '// Written by hyai for one `hyai run pi` session and removed when it ends: do not edit.',
     `const provider = ${JSON.stringify(config, null, 2)};`,
     '',
+    ...(budgetFile ? [`import { readFileSync, utimesSync } from 'node:fs';`, piBudget.toString()] : []),
     'export default function (pi) {',
     `  pi.registerProvider(${JSON.stringify(PROVIDER_ID)}, { ...provider, apiKey: process.env.${keyEnv} });`,
     ...(seat ? seatGuard(seat) : []),
+    ...(budgetFile ? [`  piBudget(pi, readFileSync, utimesSync, ${JSON.stringify(budgetFile)}, ${JSON.stringify(PROVIDER_ID)});`] : []),
     '}',
     '',
   ].join('\n');
@@ -297,6 +290,34 @@ function seatGuard({ models, start }) {
     '    throw new Error(line);',
     '  });',
   ];
+}
+
+// Included in the one-session extension. Never wait for a router in a Pi event.
+function piBudget(pi, read, touch, file, providerId) {
+  if (typeof pi.on !== 'function') return;
+  let timer;
+  function show(model, ctx) {
+    clearInterval(timer);
+    if (!ctx.hasUI) return;
+    const update = () => {
+      let line;
+      try {
+        const { until, lines } = JSON.parse(read(file, 'utf8'));
+        if (Date.now() < until && model?.provider === providerId) line = new Map(lines).get(model.id);
+      } catch { /* clear a missing snapshot */ }
+      ctx.ui.setStatus('hyai-budget', line);
+    };
+    update();
+    if (model?.provider !== providerId) return;
+    const now = new Date();
+    try { touch(file + '.seen', now, now); } catch { /* session ended */ }
+    timer = setInterval(update, 1000);
+    timer.unref();
+  }
+  pi.on('session_start', (_, ctx) => show(ctx.model, ctx));
+  pi.on('model_select', (event, ctx) => show(event.model, ctx));
+  pi.on('turn_end', (_, ctx) => show(ctx.model, ctx));
+  pi.on('session_shutdown', () => clearInterval(timer));
 }
 
 // Pi's own commands (cli.md): they manage packages, logins and MCP servers and start no session.
@@ -350,14 +371,14 @@ function writeExtension(dir, text) {
 }
 
 /** How to start Pi on the user's own agent directory, with this launch's extension. */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, keyEnv = KEY_ENV, strict = false }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, keyEnv = KEY_ENV, strict = false, budgetFile = null }) {
   const provider = config.models.providers[PROVIDER_ID];
   // Pi 0.73 names only the OpenAI SDK; a fixed `pi/` name lets the router tell every Pi version (no version spawn).
   const headers = { 'User-Agent': `pi/unknown (hyai-code/${VERSION})`, ...correlationMap(telemetry) };
   // `strict`: a seat session, where Pi stays on the seat's models (seatGuard).
   const seat = strict && config.model ? { models: provider.models.map((m) => m.id), start: config.model } : null;
   // `keyEnv`: an own endpoint's key has a variable of its own (code.js, launchEndpoint).
-  const file = writeExtension(path.join(cacheDir, 'pi'), extensionSource(provider, headers, keyEnv, seat));
+  const file = writeExtension(path.join(cacheDir, 'pi'), extensionSource(provider, headers, keyEnv, seat, budgetFile));
   const notes = [`your own Pi setup is loaded; the router's models are added as provider "${PROVIDER_ID}" for this session.`];
   // Before 29 Nov 2026 hyai kept Pi's sessions in a directory of its own; -c and --resume now look in the user's.
   const earlier = path.join(agentDir(provider.baseUrl, env), 'sessions');

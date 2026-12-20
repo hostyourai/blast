@@ -1,7 +1,7 @@
-import { SETTING_HELP, SETTING_KEYS, getSetting, setSetting, unsetSetting, assertSettingKey, loadSettings } from '../settings.js';
+import { SETTING_HELP, SETTING_KEYS, getSetting, setSetting, unsetSetting, assertSettingKey, loadSettings, settingsWithSources, sourceLabel, checkLock } from '../settings.js';
 import { getAdapter } from '../adapters/index.js';
 import { UserError } from '../errors.js';
-import { resolveKey } from '../keystore.js';
+import { keyForRouter } from '../profiles.js';
 import { OWN, mismatch, routerKind } from '../routers.js';
 import { fetchModels } from '../router.js';
 import { chooseWithSeats } from '../session.js';
@@ -37,8 +37,10 @@ export async function config(args, { env = process.env, out = process.stdout, fe
     if (!key) {
       const { modelNote } = await routerFacts({ env, out, fetchImpl });
       out.write('Settings on this computer\n');
+      const { settings, sources } = settingsWithSources(env);
       for (const k of SETTING_KEYS) {
-        out.write(`${k} = ${show(getSetting(k, env))}\n`);
+        if (k === 'team' && !settings.team) continue;
+        out.write(`${k} = ${show(settings[k])}${sourceLabel(env, sources, k)}\n`);
         if (k === 'model' && modelNote) out.write(`    Not used now: ${modelNote}\n`);
         out.write(`${indent(SETTING_HELP[k], 4)}\n`);
       }
@@ -53,7 +55,10 @@ export async function config(args, { env = process.env, out = process.stdout, fe
     if (!key) throw new UserError(`Which setting? hyai config set <key> <value>\n\nSettings:\n${describeSettings()}`);
     assertSettingKey(key);
     const value = rest.join(' ');
-    if (key === 'agent') getAdapter(value.trim());
+    if (key === 'agent') {
+      checkLock(env, key);
+      getAdapter(value.trim());
+    }
     const stored = setSetting(key, value, env);
     out.write(`${key} = ${stored}\n`);
     if (key === 'model' || key === 'small_model') {
@@ -85,7 +90,7 @@ async function routerFacts({ env, out, fetchImpl }) {
   let found = null;
   try {
     settings = loadSettings(env);
-    found = resolveKey(env);
+    found = keyForRouter(settings.base_url, env);
   } catch (e) {
     out.write(`${e.message}\n\n`);
     return {};

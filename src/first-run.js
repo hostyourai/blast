@@ -3,8 +3,8 @@ import { UserError } from './errors.js';
 import { getAdapter } from './adapters/index.js';
 import { browserLogin } from './device-login.js';
 import { resolveKey } from './keystore.js';
-import { DEFAULT_AGENT, DEFAULT_BASE_URL, explicitAgent, loadSettings } from './settings.js';
-import { storeBrowserSignIn } from './commands/login.js';
+import { DEFAULT_AGENT, explicitAgent, loadSettings } from './settings.js';
+import { loginTarget, storeBrowserSignIn } from './commands/login.js';
 import { terminalText } from './format.js';
 
 // Bare `blast` (17 Dec 2026): one word from nothing to a
@@ -50,9 +50,9 @@ export function pickAgent(env = process.env) {
 export async function signInFirst({ env = process.env, err, interactive, fetchImpl, openUrl, sleep, hostname = os.hostname() }) {
   if (resolveKey(env)) return false;
   if (!interactive) throw new UserError('Not signed in yet. Run: hyai login (or set HYAI_API_KEY).');
-  // Where blast login signs in: HostYourAI, unless HYAI_BASE_URL names another router.
-  const baseUrl = env.HYAI_BASE_URL ? loadSettings(env).base_url : DEFAULT_BASE_URL;
-  const got = await browserLogin(baseUrl, { out: err, fetchImpl, openUrl, sleep, hostname, program: 'blast' });
+  // Where blast login signs in: HostYourAI, unless HYAI_BASE_URL or the organisation names another router.
+  const { baseUrl, team } = loginTarget(env, null, 'blast');
+  const got = await browserLogin(baseUrl, { out: err, team, fetchImpl, openUrl, sleep, hostname, program: 'blast' });
   if (!got) throw new UserError(`The router at ${baseUrl} has no browser sign-in. Paste a key: hyai login --key`);
   await storeBrowserSignIn(got, baseUrl, { env, out: err, fetchImpl });
   return true;

@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -46,4 +47,13 @@ export function blastHome(env = process.env) {
 
 export function homeDir(env = process.env) {
   return env.HOME || env.USERPROFILE || os.homedir();
+}
+
+export function executable(file) {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
 }

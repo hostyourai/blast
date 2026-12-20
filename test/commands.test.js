@@ -206,6 +206,7 @@ test('hyai setup: with a stored key it checks the setup and shows what to type n
   const router = await mockRouter();
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(FAKE_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const out = sink();
@@ -223,6 +224,7 @@ test('hyai doctor: all pass with a working setup', async () => {
   const router = await mockRouter();
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(FAKE_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const out = sink();
@@ -241,6 +243,7 @@ test('hyai doctor: hyai\'s own OpenCode from the installer passes, with its path
   const router = await mockRouter();
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(FAKE_KEY, env);
     const own = path.join(env.HOME, '.hyai', 'opencode', 'opencode');
     fs.mkdirSync(path.dirname(own), { recursive: true });
@@ -259,6 +262,7 @@ test('hyai doctor: a key in an auth file others can read is a FAIL with the fix'
   const router = await mockRouter();
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(FAKE_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const file = path.join(env.HOME, '.config', 'hyai', 'auth.json');
@@ -822,6 +826,7 @@ test('doctor, models and config tell the same story as a launch for a key with a
   const router = await mockRouter({ rows, blast: { kind: 'payg', models: seat.models, seats: [seat] } });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(FAKE_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
 
@@ -853,6 +858,7 @@ test('doctor and models say nothing about Blast for a key without a seat', async
   const router = await mockRouter();
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(FAKE_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const checked = sink();

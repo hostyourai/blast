@@ -2,7 +2,8 @@
 
 blast contains no coding agent. It configures and
 starts the agent you choose, which you install yourself: Claude Code, Codex,
-OpenCode, Pi, Hermes Agent or T3 Code. Each is a separate project, is not made
+OpenCode, Pi, Hermes Agent, DeepSeek Harness, Conductor or T3 Code.
+Each is a separate project, is not made
 by or affiliated with HostYourAI B.V., and comes under its own licence or
 terms, which you accept when you install it.
 
@@ -56,6 +57,16 @@ it. Pi is released under the MIT licence: https://pi.dev.
 `blast run hermes` starts Hermes Agent, which you install yourself; blast
 contains none of it. Hermes Agent is made by Nous Research and released under
 the MIT licence: https://github.com/NousResearch/hermes-agent.
+
+## DeepSeek Harness
+
+`blast run deepseek` starts your separately installed DeepSeek Harness.
+The project is at https://github.com/deepseek-ai/deepseek-harness.
+
+## Conductor
+
+`blast run conductor` starts your separately installed Conductor.app.
+Conductor and the agents it runs each have their own terms.
 
 ## T3 Code
 

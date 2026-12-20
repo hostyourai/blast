@@ -2,6 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { claudeChoices } from '../subagents.js';
+import { pickerBudget } from '../budget.js';
+import { readableName } from '../format.js';
 import { autopilotLabel } from '../models.js';
 import { claudeEnv, correlationHeaders, telemetryNotes } from '../telemetry.js';
 import { HOSTYOURAI, routerKind } from '../routers.js';
@@ -111,19 +114,6 @@ function windowText(tokens) {
 }
 
 /**
- * A model id as a person reads it. An open-weights slug carries its publisher and dashes
- * (zai-org/GLM-5.3-Flash is "GLM 5.3 Flash", the same rule as the router's own display name);
- * an API id without a publisher (gpt-6-luna) is the name people know it by and stays as it is.
- * A model's own name, never a provider's.
- */
-function readableName(id) {
-  const text = String(id);
-  const at = text.lastIndexOf('/');
-  if (at < 0 || at === text.length - 1) return text;
-  return text.slice(at + 1).replace(/[-_]+/g, ' ').trim() || text;
-}
-
-/**
  * One row of the agent's /model picker for a router model: a name to read, then the id when the
  * name hides it (it is what --model takes), where it runs and the window. Where it runs is only
  * what the router said: on a team's own router a model may run on the team's own provider key,
@@ -180,6 +170,38 @@ export function isClaudeModel(name) {
   if (!m) return false;
   if (/^(default|best|opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/.test(m)) return true;
   return /^((us|eu|apac|global)\.)?(anthropic\.)?claude-[a-z0-9.:\-[\]@]+$/.test(m);
+}
+
+function hasStatusLine(env, cwd, args) {
+  if (args.some((a) => a === '--settings' || a.startsWith('--settings='))) return true;
+  const dir = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || env.USERPROFILE || os.homedir(), '.claude');
+  return [path.join(dir, 'settings.json'), ...['settings.json', 'settings.local.json'].map((f) => path.join(cwd, '.claude', f))]
+    .some((file) => {
+      try { return /"statusLine"\s*:/.test(fs.readFileSync(file, 'utf8')); }
+      catch (e) { return e.code !== 'ENOENT'; }
+    });
+}
+
+function shellPath(value) {
+  return process.platform === 'win32' ? `"${value}"` : "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+function statusLine(custom, laneFile) {
+  if (custom) return {};
+  const self = process.argv[1] && fs.existsSync(process.argv[1]) ? [process.execPath, process.argv[1]].map(shellPath).join(' ') : 'hyai';
+  const suffix = laneFile ? ` --lane ${shellPath(laneFile)}` : '';
+  return { statusLine: { type: 'command', command: `${self} last --line${suffix}` } };
+}
+
+function writePicker(cacheDir, file, options, replaceBuiltInOptions, status, more = {}) {
+  if (!cacheDir || (!options.length && !Object.keys(more).length)) return null;
+  const lineup = options.length ? { modelPicker: { options, replaceBuiltInOptions }, ...status } : {};
+  // A file of this launch's own (launch-files.js): two launches never share their settings.
+  return writeLaunchFile(launchFile(path.join(cacheDir, 'claude'), file), `${JSON.stringify({ ...lineup, ...more }, null, 2)}\n`);
+}
+
+function withBudget(row, budgets) {
+  return { ...row, description: row.description + pickerBudget(budgets, row.model) };
 }
 
 /** The `model` Claude Code would start on from its own settings files, or null. */
@@ -363,7 +385,7 @@ export function ownPickerRows({ env = process.env } = {}) {
  * The launch id and organisation are sealed into the token, so no other x-hyai-* header is sent.
  * Without a token (a router older than 14 Nov 2026) the key goes as before.
  */
-export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args = [], env = process.env, telemetry = null, cwd = process.cwd(), models = [], cacheDir = null, keepModel = false, mcp = null }) {
+export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args = [], env = process.env, telemetry = null, cwd = process.cwd(), models = [], cacheDir = null, budgets, budgetFile, keepModel = false, mcp = null }) {
   const notes = [];
   const rest = { ...env };
   // Model variables from the shell that name a router model would send it to
@@ -401,14 +423,11 @@ export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args 
   // /model keeps Claude's own models and adds the team's rows under them: the router serves a
   // team row on the team's models, a Claude model on the own login (13 Nov 2026).
   const picker = buildConfig({ baseUrl, models: models.filter((m) => m && m.id !== 'hyai/auto'), autopilot: models.find((m) => m && m.id === 'hyai/auto') || null }).picker;
-  let settingsArgs = [];
-  let configFile = null;
-  if (cacheDir && picker.length > 0) {
-    configFile = launchFile(path.join(cacheDir, 'claude'), 'seat-settings.json');
-    writeLaunchFile(configFile, `${JSON.stringify({ modelPicker: { options: picker, replaceBuiltInOptions: false } }, null, 2)}\n`);
-    settingsArgs = ['--settings', configFile];
-    notes.push(`/model shows your Claude models and ${picker.length} of the team's; a team model runs on the team's models.`);
-  }
+  const customStatus = hasStatusLine(env, cwd, args);
+  const configFile = writePicker(cacheDir, 'seat-settings.json', picker.map((r) => withBudget(r, budgets)), false,
+    budgetFile || budgets?.length ? statusLine(customStatus) : {});
+  const settingsArgs = configFile ? ['--settings', configFile] : [];
+  if (configFile) notes.push(`/model shows your Claude models and ${picker.length} of the team's; a team model runs on the team's models.`);
   return {
     command: bin,
     args: [...settingsArgs, ...mcpArgs(mcp), ...modelArgs, ...args],
@@ -425,6 +444,7 @@ export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args 
       ...otel,
     },
     configFile,
+    customStatus,
     notes,
   };
 }
@@ -479,10 +499,9 @@ export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, c
   if (cacheDir) {
     const file = launchFile(path.join(cacheDir, 'claude'), 'lane-settings.json');
     // The status line says which lane the session is on: your Claude, or the seat's fast lane until the reset.
-    const self = process.argv[1] && fs.existsSync(process.argv[1]) ? `"${process.execPath}" "${process.argv[1]}"` : 'hyai';
     const settings = {
       modelPicker: { options: picker, replaceBuiltInOptions: false },
-      ...(relay.stateFile ? { statusLine: { type: 'command', command: `${self} last --line --lane "${relay.stateFile}"` } } : {}),
+      ...(relay.stateFile ? statusLine(hasStatusLine(env, cwd, args), relay.stateFile) : {}),
       ...profile.settings,
     };
     writeLaunchFile(file, `${JSON.stringify(settings, null, 2)}\n`);
@@ -517,7 +536,7 @@ export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, c
  *
  * `oneModel` is false for a host that names the model per thread itself (T3 Code).
  */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, voice = null, oneModel = true, mcp = null, toolBudget = false, cwd = process.cwd() }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, voice = null, oneModel = true, mcp = null, toolBudget = false, cwd = process.cwd(), budgets, budgetFile, modelOrder, subagentModels = false, models = [], targets = {} }) {
   const notes = [];
   // The quick wins (launch-profile.js): the launch profile on the router, the watchdog on a seat,
   // the tool output budgets when tool_budget says so.
@@ -534,12 +553,10 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
 
   // The picker goes in a settings file of our own, in the hyai cache, passed
   // with --settings. The user's ~/.claude is not touched, and it holds no key.
-  let settingsArgs = [];
-  let configFile = null;
   const team = Array.isArray(config.picker) ? config.picker : [];
   // The team's rows first, then the rows the user configured themselves, every model once.
-  const own = ownPickerRows({ env });
-  const picker = [...team];
+  const own = cacheDir || oneModel ? ownPickerRows({ env }) : [];
+  const picker = team.map((r) => withBudget(r, budgets));
   for (const row of team.length > 0 ? own : []) {
     if (!picker.some((o) => o.model === row.model)) picker.push(row);
   }
@@ -561,18 +578,11 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   const claudeInReach = [named, main, ...team.map((o) => o.model), ...own.map((o) => o.model)].some(carriesClaude);
   const small1m = Boolean(context) && context < 1_000_000 && !claudeInReach;
 
+  const customStatus = hasStatusLine(env, cwd, args);
   // Written on every launch that has something to say in it: the picker, or a tool budget.
-  const budget = profile.settings;
-  if (cacheDir && (picker.length > 0 || Object.keys(budget).length > 0)) {
-    // A file of this launch's own (launch-files.js): two launches never share their settings.
-    configFile = launchFile(path.join(cacheDir, 'claude'), 'settings.json');
-    // The status line names the model that answered the last request and who chose it
-    // (Autopilot, a route step, or the person): `hyai last --line`, silent when it cannot tell.
-    const self = process.argv[1] && fs.existsSync(process.argv[1]) ? `"${process.execPath}" "${process.argv[1]}"` : 'hyai';
-    const lineup = picker.length > 0 ? { modelPicker: { options: picker, replaceBuiltInOptions: true }, statusLine: { type: 'command', command: `${self} last --line` } } : {};
-    writeLaunchFile(configFile, `${JSON.stringify({ ...lineup, ...budget }, null, 2)}\n`);
-    settingsArgs = ['--settings', configFile];
-  }
+  // An uncapped launch has no local snapshot. Calling last on each redraw would poll the router.
+  const configFile = writePicker(cacheDir, 'settings.json', picker, true, statusLine(customStatus || (!budgetFile && budgets?.length === 0)), profile.settings);
+  const settingsArgs = configFile ? ['--settings', configFile] : [];
   notes.push(...profile.notes);
 
   // Telemetry goes to the router the session talks to, so it is exactly the
@@ -592,9 +602,11 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   const customHeaders = joinHeaders(rest.ANTHROPIC_CUSTOM_HEADERS, headers);
   delete rest.ANTHROPIC_CUSTOM_HEADERS;
 
+  const choices = subagentModels && !rest.CLAUDE_CODE_SUBAGENT_MODEL
+    ? claudeChoices(models, args, targets, budgets, modelOrder) : [];
   return {
     command: bin,
-    args: [...settingsArgs, ...mcpArgs(mcp), ...args],
+    args: [...settingsArgs, ...mcpArgs(mcp), ...choices, ...args],
     env: {
       ...(quiet ? { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } : {}),
       ...rest,
@@ -604,22 +616,18 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
       ...(voice ? voiceEnv(rest, voice, config) : { [KEY_ENV]: key }),
       ...(customHeaders ? { ANTHROPIC_CUSTOM_HEADERS: customHeaders } : {}),
       ANTHROPIC_MODEL: main,
-      // Claude Code turns `sonnet` and `opus` (a subagent's or custom agent's `model:`, and the
-      // "Default (recommended)" row of /model, which 2.1.325 resolves to the opus slot) into
-      // claude-sonnet-5-5 and claude-opus-5-5, which the team's models do not serve.
-      // Both slots name the session's model, the small one stays on haiku's slot. A subagent model
-      // the user set themselves is kept.
+      ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
       ANTHROPIC_DEFAULT_OPUS_MODEL: main,
       ANTHROPIC_DEFAULT_SONNET_MODEL: main,
       ANTHROPIC_DEFAULT_HAIKU_MODEL: config.smallModel,
-      ANTHROPIC_SMALL_FAST_MODEL: config.smallModel,
-      ...(rest.CLAUDE_CODE_SUBAGENT_MODEL ? {} : { CLAUDE_CODE_SUBAGENT_MODEL: main }),
+      ...(!subagentModels && !rest.CLAUDE_CODE_SUBAGENT_MODEL ? { CLAUDE_CODE_SUBAGENT_MODEL: main } : {}),
       // A window or a 1M switch the user set in the shell themselves is kept.
       ...(context && rest.CLAUDE_CODE_MAX_CONTEXT_TOKENS === undefined ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(context) } : {}),
       ...(small1m && rest.CLAUDE_CODE_DISABLE_1M_CONTEXT === undefined ? { CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' } : {}),
       ...otel,
     },
     configFile,
+    customStatus,
     notes,
   };
 }

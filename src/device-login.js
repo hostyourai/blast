@@ -39,6 +39,7 @@ const post = (fetchImpl, url, body) => fetchImpl(url, {
  */
 export async function browserLogin(baseUrl, {
   out,
+  team,
   fetchImpl = globalThis.fetch,
   openUrl = openBrowser,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -50,7 +51,7 @@ export async function browserLogin(baseUrl, {
   let res;
   try {
     // The key is named after the program that asked for it: "blast on <host>" under blast.
-    res = await post(fetchImpl, `${api}/code`, { client_name: `${program === 'blast' ? 'blast' : 'hyai'} on ${hostname || os.hostname()}` });
+    res = await post(fetchImpl, `${api}/code`, { client_name: `${program === 'blast' ? 'blast' : 'hyai'} on ${hostname || os.hostname()}`, team });
   } catch (err) {
     throw new UserError(`Cannot reach the router at ${baseUrl} (${(err && err.cause && err.cause.code) || (err && err.message) || 'network error'}).`);
   }
@@ -75,7 +76,7 @@ export async function browserLogin(baseUrl, {
   const opened = openUrl(url);
   out.write(`${opened ? 'Your browser opens' : 'Open this page in a browser'}: ${url}\n`);
   // HostYourAI's page asks for no team; a router of a company's own does (hardening, 19 Dec 2026).
-  out.write(`Check that it shows the code ${grant.user_code}, sign in if asked and approve (choose the team first if the page asks for one).\n`);
+  out.write(`Check that it shows the code ${grant.user_code}, sign in if asked and approve${team ? '' : ' (choose the team first if the page asks for one)'}.\n`);
   out.write('Waiting for the approval (Ctrl-C stops)...\n');
 
   let wait = interval * 1000;
@@ -96,7 +97,7 @@ export async function browserLogin(baseUrl, {
     }
     const body = await r.json().catch(() => ({}));
     if (r.ok && typeof body.key === 'string') {
-      const text = cleanRouterText({ team: body.team || null, user: body.user || null, keyName: body.key_name || null });
+      const text = cleanRouterText({ team: body.team || null, team_id: body.team_id || null, user: body.user || null, keyName: body.key_name || null });
       return { key: body.key, ...text };
     }
     const code = body.error && body.error.code;

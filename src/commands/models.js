@@ -1,15 +1,12 @@
-import { loadSettings } from '../settings.js';
 import { fetchModels } from '../router.js';
 import { agentModels, autopilotRow, routerOf, routerDownMessage, usableModels } from '../models.js';
 import { AUTOPILOT_ID } from '../preferences.js';
-import { assertKeyFits, requireKey } from '../session.js';
+import { readSignIn } from '../session.js';
 import { priceLine, table } from '../format.js';
 import { fetchSeats, seatModelIds } from '../blast.js';
 
 export async function models(args, { env = process.env, out = process.stdout, fetchImpl } = {}) {
-  const settings = loadSettings(env);
-  const { key } = requireKey(env);
-  assertKeyFits(key, settings, env);
+  const { settings, key } = readSignIn(env);
   const rows = await fetchModels(settings.base_url, key, fetchImpl ? { fetchImpl } : {});
   const router = routerOf(rows);
   const usable = usableModels(rows);

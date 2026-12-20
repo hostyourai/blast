@@ -128,6 +128,12 @@ function parse(args) {
   return { items, word, has };
 }
 
+/** The explicit session model, ignoring option values that look like flags. */
+export function modelArg(args = []) {
+  const item = parse(args).items.findLast(({ name }) => name === '--model' || name === '-m');
+  return item ? item.args[1] || item.args[0].split('=')[1] : null;
+}
+
 /** True when the arguments start a chat session on the router. */
 export function isSession(args = []) {
   const p = parse(args);

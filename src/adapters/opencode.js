@@ -3,6 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeDir, ownDir } from '../paths.js';
+import { pickerBudget } from '../budget.js';
 import { AUTOPILOT_ID } from '../preferences.js';
 import { autopilotLabel, routerOf } from '../models.js';
 import { otlpEnv, seatHeaderEnv, seatHeaders, telemetryNotes } from '../telemetry.js';
@@ -96,6 +97,15 @@ export function version(bin) {
   // the version (without it OpenCode 2 would start without its own server).
   const m = res.stdout.match(/(\d+\.\d+\.\d+)/);
   return m ? m[1] : null;
+}
+
+export function modelArg(args = []) {
+  let model;
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    if (args[i] === '-m' || args[i] === '--model') model = args[++i];
+    else if (args[i].startsWith('--model=')) model = args[i].slice('--model='.length);
+  }
+  return model?.startsWith(PROVIDER_ID + '/') ? model.slice(PROVIDER_ID.length + 1) : model;
 }
 
 /** The agent's name for a router model id. */
@@ -244,7 +254,10 @@ export function seatPin(config, current = undefined) {
   });
 }
 
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, versionOf = version, telemetry = null, toolBudget = false, keyEnv = KEY_ENV, strict = false }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, versionOf = version, telemetry = null, toolBudget = false, keyEnv = KEY_ENV, strict = false, budgets }) {
+  if (budgets) {
+    for (const [id, row] of Object.entries(config.provider[PROVIDER_ID].models)) row.name += pickerBudget(budgets, id);
+  }
   const dir = path.join(cacheDir, 'opencode');
   // A file of this launch's own (launch-files.js): another launch never rewrites it before OpenCode reads it.
   const file = launchFile(dir, 'opencode.json');

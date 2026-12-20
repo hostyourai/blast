@@ -1,8 +1,10 @@
-import { desktopAuth } from './adapters/chatgpt.js';
+import { organisationCommand } from './organisation.js';
+import { desktopAuth } from './desktop-app.js';
 import { VERSION } from './version.js';
 import { UserError } from './errors.js';
 import { login, logout } from './commands/login.js';
 import { models } from './commands/models.js';
+import { budget } from './budget.js';
 import { last } from './commands/last.js';
 import { code, run } from './commands/code.js';
 import { config } from './commands/config.js';
@@ -20,7 +22,7 @@ import { link } from './commands/link.js';
 import { renameText, renamed } from './program-name.js';
 import { sessionLook } from './blast-look.js';
 
-const COMMANDS = { setup, login, logout, models, last, code, run, config, doctor, whoami, help, update, mcp, board, capacity, fix, link, chatgpt };
+const COMMANDS = { setup, login, logout, models, last, code, run, config, doctor, whoami, help, update, mcp, board, capacity, fix, link, chatgpt, budget };
 /** The commands by name: what "hyai" is followed by where it is the command typed (program-name.js). */
 export const COMMAND_NAMES = Object.keys(COMMANDS);
 
@@ -69,5 +71,5 @@ async function dispatch(argv, io) {
   }
   const run = COMMANDS[command];
   if (!run) throw new UserError(`Unknown command "${command}". Run "hyai help".`, 2);
-  return run(args, continueLast ? { ...io, continueLast } : io);
+  return run(args, organisationCommand(command, args, continueLast ? { ...io, continueLast } : io));
 }

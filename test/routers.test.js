@@ -4,7 +4,7 @@ import { HOSTYOURAI, OWN, deviceApiUrl, deviceUrl, keyKind, keyPageUrl, mismatch
 import { login, logout, parseLoginArgs } from '../src/commands/login.js';
 import { doctor } from '../src/commands/doctor.js';
 import { resolveKey, storeKey } from '../src/keystore.js';
-import { loadSettings, readFile, writeFile } from '../src/settings.js';
+import { loadSettings, readFile, setSetting, writeFile } from '../src/settings.js';
 import { fetchModels } from '../src/router.js';
 import { FAKE_KEY, cleanup, fixtureRows, mockRouter, sink, tempEnv } from './helpers.js';
 import fs from 'node:fs';
@@ -225,6 +225,7 @@ test('hyai doctor: names an own router and passes with a hyr- key', async () => 
   const router = await mockRouter({ prefix: '/v1', acceptKey: OWN_KEY });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const out = sink();
@@ -280,6 +281,7 @@ test('hyai doctor: a router that cannot serve the key is a FAIL with the reason'
   const router = await mockRouter({ prefix: '/v1', acceptKey: OWN_KEY, rows });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const out = sink();

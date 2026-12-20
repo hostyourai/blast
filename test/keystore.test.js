@@ -109,7 +109,7 @@ test('settings: defaults, set, unset, and the key is not a setting', () => {
     // reporting must never carry prompts unless someone says so.
     assert.deepEqual(loadSettings(env), {
       model: null,
-      small_model: null,
+      small_model: null, subagent_models: 'off',
       base_url: 'https://hostyourai.com/api/v1',
       agent: 'opencode',
       telemetry: 'on',

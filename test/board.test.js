@@ -40,7 +40,7 @@ function fakeSpawn(err, seen) {
 }
 
 /** A team router with a board: /api/me says the level, POST /api/board opens a card. */
-function boardFetch({ level = 'live', others = OTHERS, boardDown = false, seat = 'no_step', asks = false } = {}) {
+function boardFetch({ level = 'live', others = OTHERS, boardDown = false, boardOff = false, seat = 'no_step', asks = false, me } = {}) {
   let answered = false;
   const seen = [];
   const fetchImpl = async (url, opts = {}) => {
@@ -48,10 +48,12 @@ function boardFetch({ level = 'live', others = OTHERS, boardDown = false, seat =
     const method = opts.method || 'GET';
     seen.push({ method, url: u, body: opts.body ? JSON.parse(opts.body) : null, authorization: (opts.headers || {}).Authorization || null });
     const ok = (body) => ({ ok: true, status: 200, json: async () => body });
-    if (u.endsWith('/api/me')) return ok({ user: { name: 'Mila' }, keys: [{ prefix: 'hyr-test', board: level, access: { seat, codex_seat: seat, router: 'Engineering' }, session_notice: null }] });
+    if (me === null && u.endsWith('/api/me')) throw new Error('connect ETIMEDOUT');
+    if (u.endsWith('/api/me')) return ok(me || { user: { name: 'Mila' }, keys: [{ prefix: 'hyr-test', board: level, access: { seat, codex_seat: seat, router: 'Engineering' }, session_notice: null }] });
     if (u.endsWith('/models')) return ok({ data: fixtureRows() });
     if (u.includes('/api/board')) {
       if (boardDown) throw new Error('connect ECONNREFUSED');
+      if (boardOff) return { ok: false, status: 403, json: async () => ({ error: { code: 'board_off', message: 'off' } }) };
       if (method === 'POST' && (u.endsWith('/api/board/brd_q/share') || u.endsWith('/api/board/brd_q/private'))) { answered = u.endsWith('/share'); return ok({}); }
       if (method === 'POST' && u.endsWith('/api/board')) return ok(asks && !answered ? { level, entry: null, others: [], ask: { id: 'brd_q', repo: 'platform' } } : { level, entry: { id: 'brd_1' }, others });
       if (method === 'POST' && u.endsWith('/api/board/brd_1/end')) return ok({ ok: true, kept: false });
@@ -69,12 +71,12 @@ const pipe = () => { const i = new EventEmitter(); i.isTTY = false; i.setEncodin
 // A terminal the person types `line` into when asked.
 const typing = (line) => { const i = new EventEmitter(); i.isTTY = true; i.setEncoding = () => {}; i.pause = () => {}; i.resume = () => {}; const on = i.on.bind(i); i.on = (ev, fn) => { on(ev, fn); if (ev === 'data') setImmediate(() => i.emit('data', `${line}\n`)); return i; }; return i; };
 
-async function start(agent, args, { level, others, boardDown, gitImpl = GIT, seat, own = {}, asks, types = null } = {}) {
+async function start(agent, args, { level, others, boardDown, boardOff, me, gitImpl = GIT, seat, own = {}, asks, types = null } = {}) {
   const env = tempEnv({ HYAI_BASE_URL: TEAM_ROUTER, HYAI_API_KEY: ROUTE_KEY, ...own });
   env.HYAI_AGENT_BIN = fakeBin(env, agent);
   const err = sink();
   if (types !== null) err.isTTY = true;
-  const { fetchImpl, seen } = boardFetch({ level, others, boardDown, seat, asks });
+  const { fetchImpl, seen } = boardFetch({ level, others, boardDown, boardOff, me, seat, asks });
   const { calls, spawnImpl } = fakeSpawn(err, seen);
   const status = await run([agent, ...args], { env, err, spawnImpl, fetchImpl, input: types !== null ? typing(types) : pipe(), gitImpl });
   return { env, err, seen, calls, status };
@@ -451,6 +453,30 @@ test('--private when the router cannot be told: the session does not start', asy
   const t = await start('claude', ['--private'], { boardDown: true }).catch((e) => ({ error: e }));
   assert.ok(t.error, 'a private session that the router would read anyway is refused');
   assert.match(t.error.message, /could not be kept off the team board/);
+});
+
+test('--private asks the router itself when /api/me says nothing of the Board', async () => {
+  // A failed answer and a service account (no keys of a person in it) both say nothing.
+  for (const me of [null, { user: null, teams: [{ id: 't', name: 'CI' }] }]) {
+    const t = await start('codex', ['--private'], { me });
+    try {
+      assert.deepEqual(t.seen.find((r) => r.method === 'POST' && r.url.endsWith('/api/board')).body, { agent: 'codex', private: true });
+      assert.match(t.err.text(), /private: this session is not on the team board/);
+    } finally {
+      cleanup(t.env);
+    }
+    const down = await start('codex', ['--private'], { me, boardDown: true }).catch((e) => ({ error: e }));
+    assert.match(down.error?.message || '', /could not be kept off the team board/, 'never a session that shows up later');
+    // No Board at all: there is nothing to stay off.
+    const off = await start('codex', ['--private'], { me, boardOff: true });
+    try {
+      assert.equal(off.status, 0, off.err.text());
+      assert.equal(off.calls.length, 1);
+      assert.ok(!off.seen.some((r) => r.url.endsWith('/end')));
+    } finally {
+      cleanup(off.env);
+    }
+  }
 });
 
 test('a version or help question, a folder without a repository and a board that does not answer start as before', async () => {

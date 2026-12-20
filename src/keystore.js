@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, writeFile } from './settings.js';
+import { ORGANISATION, readFile, writeFile } from './settings.js';
 import { authFile, configDir, configFile, homeDir } from './paths.js';
 import { UserError } from './errors.js';
 
@@ -36,6 +36,7 @@ export function backend(env = process.env, platform = process.platform) {
 export function resolveKey(env = process.env) {
   const fromEnv = (env.HYAI_API_KEY || '').trim();
   if (fromEnv) return { key: fromEnv, source: 'env' };
+  if (env[ORGANISATION]?.hideSlot) return null;
 
   if (backend(env) === 'keychain') {
     const key = keychainRead(env);
@@ -215,7 +216,8 @@ function keychainDelete(env) {
 
 // The keys of the sign-ins that are not active (profiles.js): on macOS one keychain item each,
 // named after a hash of the profile so the name needs no quoting. The active key stays above.
-const parkedAccount = (name) => `profile-${createHash('sha256').update(name).digest('hex').slice(0, 16)}`;
+export const fingerprint = (value) => createHash('sha256').update(value).digest('hex').slice(0, 16);
+const parkedAccount = (name) => `profile-${fingerprint(name)}`;
 
 /** Parks a key in the keychain. False when there is no keychain here, so the caller keeps it. */
 export function parkInKeychain(name, key, env = process.env) {

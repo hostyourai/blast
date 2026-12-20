@@ -5,13 +5,13 @@ import path from 'node:path';
 import { adapterNames, getAdapter } from '../adapters/index.js';
 import { cacheDir, dataDir, homeDir } from '../paths.js';
 import { askLine } from '../prompt.js';
-import { assertKeyFits, planSession, readSignIn, requireKey } from '../session.js';
-import { loadSettings } from '../settings.js';
+import { planSession, readSignIn } from '../session.js';
+import { checkLock, copyShell, loadSettings, ORGANISATION, readFile } from '../settings.js';
+import { withBudgets } from '../budget.js';
 import { agentModels, autopilotRow, slowModelNote } from '../models.js';
 import { UserError } from '../errors.js';
 import { ENDPOINT, HOSTYOURAI, OWN, isLoopback, routerKind } from '../routers.js';
 import { accessFrom, fetchLaunchToken, fetchMe, fetchModels } from '../router.js';
-import { resolveKey } from '../keystore.js';
 import { currentNotice, showNotice } from '../session-notice.js';
 import { chooseLaunch } from '../launch-mode.js';
 import { boardLevel, isSession, offBoard as keepOffBoard, onBoard, takePrivate } from '../board.js';
@@ -51,16 +51,28 @@ export async function code(args, io = {}) {
  */
 export async function run(args, io = {}) {
   const [name, ...rest] = args;
-  if (!name) throw new UserError(`Which agent? Usage: hyai run <agent> [args...]. Available: ${adapterNames().join(', ')}.`, 2);
+  const env = io.env || process.env;
+  if (!name && !env[ORGANISATION]?.values.agent) throw new UserError(`Which agent? Usage: hyai run <agent> [args...]. Available: ${adapterNames().join(', ')}.`, 2);
+  if (name) checkLock(env, 'agent', name);
   return launchAgent(name, rest, io);
+}
+
+/** The shell without the budget file of a session around this one: a nested launch has its own sign-in. */
+function ownShell(env) {
+  if (!env.HYAI_BUDGET_FILE) return env;
+  const own = Object.create(Object.prototype, Object.getOwnPropertyDescriptors(env));
+  delete own.HYAI_BUDGET_FILE;
+  // Windows can list Path but answer PATH; a plain copy would lose it.
+  if (env.PATH !== undefined) own.PATH = env.PATH;
+  return own;
 }
 
 // Check the app before sign-in. The browser can change which router to lock.
 async function launchAgent(name, args, io) {
-  const env = io.env || process.env;
+  const env = ownShell(io.env || process.env);
   // On your own endpoint the launch itself says which agents run there.
-  if ((name || loadSettings(env).agent) !== 'chatgpt' || activeEndpoint(env)) return startAgent(name, args, io);
-  const chosen = getAdapter('chatgpt');
+  const chosen = getAdapter(name || loadSettings(env).agent);
+  if (!chosen.lockProfile || activeEndpoint(env)) return startAgent(name, args, { ...io, env });
   const bin = chosen.findBinary(env);
   if (!bin) throw new UserError(chosen.installHint, 127);
   let unlock;
@@ -74,7 +86,7 @@ async function launchAgent(name, args, io) {
     return child;
   };
   try {
-    return await startAgent(chosen.id, args, { ...io, spawnImpl }, reserveDesktop);
+    return await startAgent(chosen.id, args, { ...io, env, spawnImpl }, reserveDesktop);
   } finally {
     unlock?.();
   }
@@ -118,6 +130,8 @@ async function startAgent(name, givenArgs, {
   // --pay-as-you-go is hyai's own word too (blast.js): this launch is on the shared router, not on a Blast seat.
   const { args: typedArgs, payAsYouGo } = takePayAsYouGo(sessionArgs);
   let args = typedArgs;
+  // Keep the child's shell overrides fixed too. Managed commands already have a copy.
+  if (!env[ORGANISATION]) env = copyShell(env);
   // Bare blast uses the chosen agent or the first installed one.
   const blastStart = program === 'blast' && isSession(args);
   const agentName = name || (blastStart ? pickAgent(env) : null);
@@ -134,49 +148,47 @@ async function startAgent(name, givenArgs, {
   const desktop = reserveDesktop?.(settings);
   const chosen = getAdapter(agentName || settings.agent);
   args = continueIn(chosen, continueLast, args);
+  if (chosen.platform && chosen.platform !== process.platform) throw new UserError(chosen.installHint, 127);
+  const signIn = desktop?.signIn || readSignIn(env, settings);
   const kind = routerKind(settings.base_url);
   // A team router says what this key gives each agent, and the notice its team or company wants
   // shown before every session (one GET /api/me). The notice comes first, before anything starts.
-  const found = kind === OWN ? desktop?.signIn || resolveKey(env) : null;
-  // The key fits the address before it goes anywhere (review of 17 Dec 2026): a HostYourAI key
-  // never reaches another address, not even its /api/me, and "Nothing was sent" is then true.
-  if (found) assertKeyFits(found.key, settings, env);
+  const found = kind === OWN ? signIn : null;
   const me = found ? await fetchMe(settings.base_url, found.key, {
     ...(fetchImpl ? { fetchImpl } : {}),
     onTrouble: () => err.write('hyai code: your router did not answer about your team, so any MCP servers of your team are missing in this session. Start again to get them.\n'),
   }) : null;
+  const readAt = Date.now();
   if (found) await showNotice(currentNotice({ me, baseUrl: settings.base_url, key: found.key, env }), { agent: chosen.displayName, err, input });
   // A newer hyai (update.js): said to a person at a terminal, never to a script or a pipe.
-  if (err.isTTY && isSession(args)) err.write(await updateNote({ baseUrl: settings.base_url, env, fetchImpl }) || '');
-  // The team board (board.js): only on a team router whose team switched it on.
-  const boardOn = Boolean(found) && boardLevel(me) !== 'off' && isSession(args);
-  if (boardOn && offBoard) err.write('hyai code: private: this session is not on the team board.\n');
+  if (err.isTTY && isSession(args)) {
+    err.write(await updateNote({ baseUrl: settings.base_url, env, fetchImpl }) || '');
+    // Honour an opt-out during the update check without reloading the sign-in.
+    if (readFile(env).telemetry === 'off') settings.telemetry = 'off';
+  }
+  const verify = offBoard && (chosen.id === 'deepseek' || chosen.id === 'conductor');
+  // A router that did not answer, or a service account: --private asks the Board itself.
+  const unsaid = offBoard && !Array.isArray(me?.keys);
+  const boardOn = Boolean(found) && (verify ? me?.keys?.[0]?.board !== 'off' : (unsaid || boardLevel(me) !== 'off') && isSession(args));
   const board = !boardOn ? null : offBoard
-    ? (launch) => keepOffBoard(launch, { agent: chosen.id, baseUrl: settings.base_url, key: found.key, fetchImpl })
+    ? (launch) => keepOffBoard(launch, { verify, err, agent: chosen.id, baseUrl: settings.base_url, key: found.key, fetchImpl })
     : (launch, telemetry, ownLogin = false) => onBoard(launch, { agent: chosen.id, baseUrl: settings.base_url, key: found.key, telemetry, err, fetchImpl, gitImpl, cwd, ownLogin, input });
   // The team gateway belongs to the sign-in that supplied /api/me.
   const mcp = found ? mcpFrom(me, settings.base_url) : null;
-  if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, settings, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, agent: name, seatLookupSleep, program, seatRelayImpl });
+  if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, agent: name, seatLookupSleep, program, seatRelayImpl });
   const seatCapable = typeof chosen.prepareSeatLaunch === 'function';
   // An agent with a login of its own on a team router: read the route before the start.
-  let access = null;
-  if (seatCapable && kind === OWN) {
-    requireKey(env);
-    access = accessFrom(me);
-  }
+  const access = seatCapable && kind === OWN ? accessFrom(me) : null;
   const signedIn = seatCapable && typeof chosen.hasOwnLogin === 'function' ? chosen.hasOwnLogin({ env }) : null;
   const forceRouter = typeof chosen.wantsRouterMode === 'function' && chosen.wantsRouterMode(args);
   const choice = forceRouter ? { mode: 'router', note: null } : chooseLaunch({ agent: chosen.id, seatCapable, kind, access, signedIn });
   if (choice.note) err.write(`hyai code: ${choice.note}\n`);
   // Seat: the agent on the user's own vendor login, with the router in
   // between. No model plan: the team's route order decides per request.
-  if (choice.mode === 'seat') return launchSeat(chosen, settings, args, { env, err, spawnImpl, fetchImpl, board, cwd, readManaged, mcp });
+  if (choice.mode === 'seat') return launchSeat(chosen, signIn, args, { env, err, spawnImpl, fetchImpl, board, cwd, readManaged, mcp, me, readAt });
 
   // Blast seats under this key (blast.js): the launch is the coding session, in every agent. The
   // seats' models are usable in it, and it starts on one unless the person chose a model.
-  // The sign-in is read once, here, where the plan read it before: the seats, the plan and the
-  // telemetry settings are all of this one read, whatever another terminal switches meanwhile.
-  const signIn = desktop?.signIn || readSignIn(env);
   const blast = await withBlastSession(telemetryFor({ settings: signIn.settings, env, baseUrl: signIn.settings.base_url }), { ...signIn, fetchImpl, payAsYouGo, agent: name, sleep: seatLookupSleep, env });
   const { me: blastMe, note: lookupNote } = blast;
   // An agent that cannot carry the seat (agy: no session header in its requests) runs pay as you go.
@@ -191,7 +203,7 @@ async function startAgent(name, givenArgs, {
   // Under blast a session without a seat is pay as you go: only on purpose (after the model list,
   // so a key the router does not take hears why from it).
   if (program === 'blast' && !payAsYouGo) stopWithoutSeat(blast, signIn.settings, name);
-  const adapter = getAdapter(agentName || listed.settings.agent);
+  const adapter = chosen;
 
   const bin = desktop?.bin || adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);
@@ -200,7 +212,8 @@ async function startAgent(name, givenArgs, {
   if (started.stop) throw new UserError(`${started.stop} ${started.retry ? goOnPayAsYouGo(name) : onPurpose(name)}`);
   const seatNote = started.note;
   // On a seat the agent lists the seat's models only; on the shared router, everything (blast.js, listOnSeat).
-  const { plan, only: seatOnly } = telemetry.session ? listOnSeat(started.plan, seats) : { plan: started.plan, only: false };
+  const { plan: offered, only: seatOnly } = telemetry.session ? listOnSeat(started.plan, seats) : { plan: started.plan, only: false };
+  const plan = adapter.choosePlan ? adapter.choosePlan(offered, accessFrom(me)) : offered;
 
   // Both lanes (lane-relay.js, 16 Dec 2026): Claude Code on the person's own Claude login with the
   // seat next to it, and the seat's fast lane when the Claude limit is reached. Only on the
@@ -240,6 +253,7 @@ async function startAgent(name, givenArgs, {
   // Claude Code is told its session id, so the line at the end names this session and no other.
   const session = launchSession(adapter.id, args);
   let relay = null;
+  let cleanup;
   try {
     const config = adapter.buildConfig({
       baseUrl: via.baseUrl,
@@ -254,15 +268,21 @@ async function startAgent(name, givenArgs, {
     // An agent whose model requests come from another process (Hermes's gateway) gets a relay to
     // the router, open from here until the agent exits or the launch fails.
     relay = ownRelay ? await adapter.startSession({ bin, config, key: plan.key, args: session.args, env, telemetry, mode: 'router', ...(telemetry.session ? { onBusy: busy, onSeat: signals.onSeat, relayImpl: (o) => seatRelayImpl({ ...o, ...seatOpts, headers: { ...o.headers, ...seatOpts.headers } }) } : {}) }) : null;
-    const launch = await adapter.prepareLaunch({ bin, config, fetchImpl, routerUrl: plan.settings.base_url, key: via.key, args: session.args, env, cacheDir: cacheDir(env), telemetry: via.telemetry, voice: voice && voice.voice, relay, mcp: adapter.mcpGateway ? mcp : null, toolBudget: toolBudgetOn(plan.settings, Boolean(telemetry.session)), strict: Boolean(telemetry.session), ...(cwd ? { cwd } : {}) });
+    const subagentModels = settings.subagent_models === 'on' && kind === OWN && !plan.router;
+    let launch = await withBudgets({ agent: adapter.id, cacheDir: cacheDir(env), me, readAt, err, models: plan.models,
+      main: adapter.modelArg?.(args) || plan.main.id, baseUrl: settings.base_url, key: plan.key, fetchImpl, session: session.id },
+      (opts) => adapter.prepareLaunch({ ...opts, bin, config, fetchImpl, routerUrl: plan.settings.base_url, key: via.key, args: session.args, env, telemetry: via.telemetry,
+        voice: voice && voice.voice, relay, mcp: adapter.mcpGateway ? mcp : null, toolBudget: toolBudgetOn(plan.settings, Boolean(telemetry.session)),
+        strict: Boolean(telemetry.session), subagentModels, models: plan.models, ...(cwd ? { cwd } : {}) }));
     // On a seat the router key is the relay's alone: a variable of the shell that holds it
     // (HYAI_API_KEY, OPENAI_API_KEY, a header line) reaches the agent with the relay's token in its
     // place, so no config can send it elsewhere. Hermes too, behind its own relay (second read).
     if (telemetry.session) launch.env = withoutKey(launch.env, plan.key, seatRelay ? via.key : (relay && relay.token) || '');
     if (voice && voice.note) launch.notes.push(voice.note);
     if (mcp) launch.notes.push(adapter.mcpGateway ? mcpLine(mcp) : mcpNote(adapter.displayName, mcp.url));
-    if (voice && voice.close) launch.cleanup = voice.close;
-
+    cleanup = launch.cleanup;
+    delete launch.cleanup;
+    if (board && offBoard) launch = await board(launch);
     const source = routerKind(plan.settings.base_url) === OWN ? `your router at ${plan.settings.base_url}` : 'the HostYourAI router';
     if (styled) {
       const count = `${plan.models.length} usable ${plan.models.length === 1 ? 'model' : 'models'}`;
@@ -282,9 +302,12 @@ async function startAgent(name, givenArgs, {
     if (adapter.id === 'claude') managedNote(readManaged, [...plan.models.map((m) => m.id), ...(plan.autopilot ? [plan.autopilot.id] : [])], err);
     const slow = slowModelNote(plan.models, plan.main.id);
     if (slow) err.write(`hyai code: ${slow}\n`);
-
-    return await runSession(spawnImpl, board ? await board(launch, telemetry) : launch, { agent: adapter.id, adapter, args, env, err, cwd, sessionId: session.id, signals: telemetry.session ? signals : null });
+    if (board && !offBoard) launch = await board(launch, telemetry);
+    return await runSession(spawnImpl, launch, { agent: adapter.id, adapter, args, env, err, cwd, sessionId: session.id, signals: telemetry.session ? signals : null });
   } finally {
+    // A file that cannot be removed never keeps the relay open or the seat taken.
+    try { cleanup?.(); } catch { /* the next launch makes its own */ }
+    try { voice?.close?.(); } catch { /* as above */ }
     if (relay) await relay.close();
     if (seatRelay) await seatRelay.close();
     // The session's seat goes back when the agent is gone, however it went.
@@ -298,11 +321,11 @@ async function startAgent(name, givenArgs, {
  * no sign-in, no seat, no telemetry, no update check, and the HostYourAI key is not read at all,
  * so it cannot be sent there. The agent starts from the shell without anything of a router
  * (endpointEnv: also a launch inside a router launch), and the endpoint's key goes in a variable
- * of its own, never in HYAI_API_KEY. T3 Code and agy are hosts of their own, not pointed at an
- * endpoint.
+ * of its own, never in HYAI_API_KEY. T3 Code, agy and Conductor are hosts of their own, and
+ * DeepSeek Harness takes only the router's route: none of them is pointed at an endpoint.
  */
 async function launchEndpoint(endpoint, adapter, args, { env, err, spawnImpl, fetchImpl, cwd, styled = false }) {
-  if (typeof adapter.prepareCompositeLaunch === 'function' || ['agy', 'chatgpt'].includes(adapter.id)) {
+  if (typeof adapter.prepareCompositeLaunch === 'function' || ['agy', 'chatgpt', 'claude-desktop', 'deepseek', 'conductor'].includes(adapter.id)) {
     throw new UserError(`${adapter.displayName} does not run on your own endpoint. On it: claude, codex, opencode, pi or hermes. Back to HostYourAI: hyai login`);
   }
   const bin = adapter.findBinary(env);
@@ -520,19 +543,11 @@ function goOnPayAsYouGo(agent) {
   return `Try again in a moment, or start pay as you go on purpose: ${payAsYouGoCommand(agent)}`;
 }
 
-/**
- * Whether a plan is for the sign-in the seats were read with. The plan reads the sign-in again,
- * and another terminal may have switched it in between (hyai login --use): a seat belongs to the
- * key it was read with, never to the one that came after.
- */
+/** A seat belongs to the sign-in it was read with. */
 export function sameSignIn(plan, key, settings) {
   return plan.key === key && plan.settings.base_url === settings.base_url;
 }
 
-/**
- * A launch with seats whose plan turns out to be for another sign-in does not start. For T3 Code,
- * which starts on the key it read first and plans with a later read; the plain launch has one read.
- */
 function sameSignInOrStop(plan, key, settings) {
   if (!sameSignIn(plan, key, settings)) throw new UserError('The sign-in on this computer changed while this session was starting. Start it again.');
 }
@@ -553,7 +568,13 @@ function managedNote(readManaged, ids, err) {
  * Runs the agent and, when it leaves a session behind, says how to come back to it through
  * hyai (resume-hint.js): the command the agent prints itself starts without the router.
  */
-async function runSession(spawnImpl, launch, { agent, adapter = null, args, env, err, cwd, sessionId = null, signals = null }) {
+async function runSession(spawnImpl, launch, { board, telemetry, ownLogin, agent, adapter = null, args, env, err, cwd, sessionId = null, signals = null }) {
+  try {
+    if (board) launch = await board(launch, telemetry, ownLogin);
+  } catch (error) {
+    launch.cleanup?.();
+    throw error;
+  }
   // The seat can stop the session (seat-signals.js): the agent is stopped, its line comes last.
   const status = await runChild(spawnImpl, launch, signals ? signals.bind : null);
   let hint = null;
@@ -581,9 +602,7 @@ function telemetryFor({ settings, env, baseUrl }) {
 }
 
 /** Seat mode, once chooseLaunch picked it: only on a team router, only for an agent with a login. */
-async function launchSeat(adapter, settings, args, { env, err, spawnImpl, fetchImpl, board = null, cwd, readManaged = readManagedFile, mcp = null }) {
-  const { key } = requireKey(env);
-  assertKeyFits(key, settings, env);
+async function launchSeat(adapter, { key, settings }, args, { env, err, spawnImpl, fetchImpl, board = null, cwd, readManaged = readManagedFile, mcp = null, me, readAt }) {
   const bin = adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);
   const telemetry = telemetryFor({ settings, env, baseUrl: settings.base_url });
@@ -597,7 +616,11 @@ async function launchSeat(adapter, settings, args, { env, err, spawnImpl, fetchI
     ? await adapter.startSession({ bin, baseUrl: settings.base_url, key, args: session.args, env, telemetry, mode: 'seat' })
     : null;
   try {
-    const launch = adapter.prepareSeatLaunch({ bin, baseUrl: settings.base_url, key, launchToken, args: session.args, env, telemetry, models: team, cacheDir: cacheDir(env), mcp: adapter.mcpGateway ? mcp : null, relay });
+    const launch = await withBudgets({ agent: adapter.id, cacheDir: cacheDir(env), me, readAt, err, models: team,
+      main: adapter.modelArg?.(args), baseUrl: settings.base_url, key, fetchImpl, session: session.id,
+      ownModel: adapter.isClaudeModel || adapter.isOpenAiModel },
+      (opts) => adapter.prepareSeatLaunch({ ...opts, bin, baseUrl: settings.base_url, key, launchToken,
+        args: session.args, env, cwd, telemetry, models: team, mcp: adapter.mcpGateway ? mcp : null, relay }));
     if (note) launch.notes.push(note);
     if (mcp) launch.notes.push(adapter.mcpGateway ? mcpLine(mcp) : mcpNote(adapter.displayName, mcp.url));
     if (adapter.id === 'codex') err.write(`hyai code: ${adapter.displayName} on your own ChatGPT account (sign-in or API key), through the router at ${settings.base_url}; your key only names you. Not signed in to Codex yet? Run: codex login\n`);
@@ -605,7 +628,7 @@ async function launchSeat(adapter, settings, args, { env, err, spawnImpl, fetchI
     else err.write(`hyai code: ${adapter.displayName} on your own Claude account (subscription or API key), through the router at ${settings.base_url}; your key only names you.\n`);
     for (const n of launch.notes) err.write(`hyai code: ${n}\n`);
     if (adapter.id === 'claude') managedNote(readManaged, team.map((m) => m.id), err);
-    return await runSession(spawnImpl, board ? await board(launch, telemetry, true) : launch, { agent: adapter.id, args, env, err, cwd, sessionId: session.id });
+    return await runSession(spawnImpl, launch, { board, telemetry, ownLogin: true, agent: adapter.id, args, env, err, cwd, sessionId: session.id });
   } finally {
     if (relay) await relay.close();
   }
@@ -681,9 +704,8 @@ export async function codexVoice({ baseUrl, key, env, relayImpl = startCodexVoic
  * runs on the router's models. The router plan is needed when one of them runs on the router;
  * with every agent on its own login a router without usable rows still starts.
  */
-async function launchComposite(adapter, settings, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me = null, mcp = null, payAsYouGo = false, agent = null, seatLookupSleep, program = 'hyai', seatRelayImpl = startSeatRelay }) {
-  const { key } = requireKey(env);
-  assertKeyFits(key, settings, env);
+async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me = null, mcp = null, payAsYouGo = false, agent = null, seatLookupSleep, program = 'hyai', seatRelayImpl = startSeatRelay }) {
+  const { key, settings } = signIn;
   const bin = adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);
   const kind = routerKind(settings.base_url);
@@ -718,7 +740,7 @@ async function launchComposite(adapter, settings, args, { env, err, spawnImpl, f
     err.write(`hyai code: Blast: T3 Code's app keeps the providers hyai adds after this session, where they would be paid per token, so this session runs on your seat as an environment in the app instead. Providers in the app, pay as you go: ${payAsYouGoCommand(adapter.id)}\n`);
   }
   const planWith = (given) => {
-    const made = planSession({ env, fetchImpl, seats: given });
+    const made = planSession({ env, fetchImpl, seats: given, signIn });
     return needsPlan ? made : made.catch(() => null);
   };
   let plan = await planWith(seats);
@@ -876,7 +898,7 @@ export async function seatTeamModels(baseUrl, key, fetchImpl) {
 
 function spawnAgent(spawnImpl, launch) {
   const { command, args, env, logFile } = launch;
-  if (!logFile) return spawnImpl(command, args, { stdio: 'inherit', env });
+  if (!logFile) return spawnImpl(command, args, { stdio: launch.stdio || 'inherit', env });
   // Open without truncating, including on relaunch. Check the descriptor we pass to the app.
   const { O_WRONLY, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
   let fd;
@@ -898,7 +920,13 @@ const STOP_GRACE_MS = 10_000;
 
 export function runChild(spawnImpl, launch, onChild = null, { graceMs = STOP_GRACE_MS } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawnAgent(spawnImpl, launch);
+    let child;
+    try {
+      child = spawnAgent(spawnImpl, launch);
+    } catch (error) {
+      launch.cleanup?.();
+      throw error;
+    }
     let running = true;
     let grace = null;
     // Who may stop the agent while it runs: the seat (seat-signals.js), never after it is gone.

@@ -1,4 +1,4 @@
-import { DEFAULT_BASE_URL, loadSettings } from '../settings.js';
+import { DEFAULT_BASE_URL, settingsWithSources, ORGANISATION } from '../settings.js';
 import { deleteKey, describeSource, resolveKey, storeKey, validateKeyShape } from '../keystore.js';
 import { fetchModels } from '../router.js';
 import { routerDownMessage, routerOf, usableModels } from '../models.js';
@@ -53,6 +53,20 @@ export function parseLoginArgs(args = []) {
   return { router, key, use, endpoint };
 }
 
+/** Where a sign-in goes and for which team: what was given, the organisation's, then the default. */
+export function loginTarget(env, router, program) {
+  const policy = env[ORGANISATION];
+  // Without a managed address Blast still signs in at home by default.
+  const home = program === 'blast' && !env.HYAI_BASE_URL && !policy?.values.base_url;
+  const { settings, sources } = settingsWithSources(env, router ?? (home ? DEFAULT_BASE_URL : null));
+  const baseUrl = settings.base_url;
+  const fixed = router !== null || home || policy?.locked.includes('base_url');
+  // Do not disclose a team from the organisation to a different router.
+  const elsewhere = sources.team !== 'personal' && policy?.values.base_url && baseUrl !== policy.values.base_url;
+  const team = routerKind(baseUrl) === OWN && !elsewhere ? settings.team : undefined;
+  return { baseUrl, team, fixed };
+}
+
 export async function login(args, {
   env = process.env,
   out = process.stdout,
@@ -68,16 +82,13 @@ export async function login(args, {
   const { router, key: pasteOnly, use, endpoint } = parseLoginArgs(args);
   if (endpoint !== null) return loginEndpoint(endpoint, { env, out, ask, fetchImpl });
   if (use !== null) return switchProfile(use, { env, out, askAddress, interactive });
-  // blast is Blast's: it signs in at HostYourAI, never at a team router hyai was signed in at
-  // (16 Dec 2026: Blast seats live on HostYourAI, so a team router is the wrong place for blast).
-  // --router and HYAI_BASE_URL still decide where they are given.
-  const blastHome = program === 'blast' && router === null && !env.HYAI_BASE_URL;
-  let baseUrl = router !== null ? normaliseRouterUrl(router) : blastHome ? DEFAULT_BASE_URL : loadSettings(env).base_url;
+  const { baseUrl: initial, team, fixed } = loginTarget(env, router, program);
+  let baseUrl = initial;
   const fromEnv = router === null && Boolean(env.HYAI_BASE_URL);
 
   // On a terminal the browser signs in; a pipe, CI or --key pastes a key as before.
   if (interactive && !pasteOnly) {
-    const got = await browserLogin(baseUrl, { out, fetchImpl, openUrl, sleep, hostname, program });
+    const got = await browserLogin(baseUrl, { out, team, fetchImpl, openUrl, sleep, hostname, program });
     if (got) return finishBrowserLogin(got, baseUrl, { env, out, fetchImpl });
     out.write(`The router at ${baseUrl} has no browser sign-in yet (an older router). Paste a key instead; hyai login --key skips this step.\n`);
   }
@@ -99,7 +110,7 @@ export async function login(args, {
   if (!key) throw new UserError('No key given.');
   validateKeyShape(key);
 
-  let chosen = router !== null || blastHome;
+  let chosen = fixed;
   const kind = keyKind(key);
   if (kind === OWN && !chosen && routerKind(baseUrl) === HOSTYOURAI) {
     // A hyr- key never works on hostyourai.com, so do not even try it there.
@@ -126,7 +137,7 @@ export async function login(args, {
     throw e;
   }
   const account = await fetchAccount(baseUrl, key, fetchImpl ? { fetchImpl } : {});
-  prepareSignIn(profileName(baseUrl, account && account.team), { base_url: baseUrl, team: (account && account.team) || null, user: (account && account.user) || null }, env);
+  prepareSignIn(profileName(baseUrl, account?.team), { base_url: baseUrl, team: account?.team || null, team_id: account?.team_id, user: account?.user || null }, key, env);
 
   const where = storeKey(key, env);
   if (chosen) storeBaseUrl(baseUrl, env);
@@ -166,7 +177,7 @@ export async function storeBrowserSignIn(got, baseUrl, { env, out, fetchImpl }) 
     throw e;
   }
   const name = profileName(baseUrl, got.team);
-  prepareSignIn(name, { base_url: baseUrl, team: got.team, user: got.user }, env);
+  prepareSignIn(name, { base_url: baseUrl, team: got.team, team_id: got.team_id, user: got.user }, got.key, env);
   const where = storeKey(got.key, env);
   leaveEndpoint(env, out);
   out.write(`Signed in${got.user ? ` as ${got.user}` : ''}${got.team ? ` in ${got.team}` : ''} at ${baseUrl}: key "${got.keyName || 'hyai'}" stored in ${describeSource(where, env)}.\n`);
@@ -198,6 +209,10 @@ export async function logout(_args, { env = process.env, out = process.stdout } 
   const left = forgetEndpoint(env, (line) => out.write(line));
   if (left) {
     out.write(`Signed out of your endpoint at ${left}: its key is removed from this machine, and sessions start at your router sign-in again. hyai logout once more signs out there.\n`);
+    return 0;
+  }
+  if (env[ORGANISATION]?.hideSlot) {
+    out.write('No sign-in for these settings.\n');
     return 0;
   }
   const removed = deleteKey(env);

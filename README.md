@@ -26,7 +26,7 @@ blast
 </p>
 
 `blast` is a thin layer. It contains no agent of its own: it sets up the agent
-you already use (Claude Code, Codex, ChatGPT desktop, OpenCode, Pi, Hermes Agent or T3 Code) for
+you already use (see "Another agent") for
 the HostYourAI router and starts it in the current folder. You keep your agent,
 its commands and your habits; every request to a model goes to the HostYourAI
 router in the EU. The first time, `blast` opens your browser to sign you in.
@@ -304,7 +304,7 @@ blast login
 
 The input stays hidden. The key is checked against the router (a read of the
 model list, nothing else) and only stored when the router accepts it. `blast
-login` signs in at hostyourai.com, also when another router was used before;
+login` defaults to hostyourai.com unless IT manages the address.
 `--router` and `HYAI_BASE_URL` choose another address.
 
 On a terminal you sign in in the browser: `blast login` opens the router's
@@ -320,6 +320,54 @@ Each router and team you sign in to is kept. `blast whoami` lists them and
 endpoint (see "Your own endpoint") it signs out of the endpoint first: its key
 is removed and sessions start at your router sign-in again.
 
+### Device management for IT
+
+`hyai.json` covers `hyai` and `blast`. The ChatGPT, Codex and Claude desktop apps have their own managed files.
+
+Install the agent and place one UTF-8 JSON file on each machine. Never
+include a key or other credentials.
+
+| System | File |
+|---|---|
+| macOS | `/Library/Application Support/HostYourAI/hyai.json` |
+| Linux or WSL | `/etc/hyai/hyai.json` |
+| Native Windows | `%ProgramData%\HostYourAI\hyai.json` |
+
+On Unix, root must own the folder and file. Give everyone else read access
+only. On Windows, reserve ownership and writes for Administrators or SYSTEM.
+The folder and file must be writable by administrators only, ACLs included.
+Use regular files and folders without links. For the router, use the root
+address or a path of `/v1`, `/api/v1` or `/ui`.
+
+Run this Jamf script as root after replacing the address and team.
+
+```sh
+#!/bin/sh
+set -eu
+dir='/Library/Application Support/HostYourAI'
+test ! -L "$dir"
+install -d -o root -g wheel -m 755 "$dir"
+file=$(mktemp "$dir/.hyai.XXXXXX")
+cat > "$file" <<'JSON'
+{"base_url":"https://work.example/v1","team":"Engineering","agent":"opencode","locked":["base_url","team"]}
+JSON
+chmod 644 "$file"
+mv -f "$file" "$dir/hyai.json"
+```
+
+Use a team ID or an exact name. Locks override personal settings, flags
+and the shell. Here the agent is a default. Add `"agent"` to `locked` to
+require it.
+
+Locks prevent accidental changes and overrides through CLI commands, but
+people can still edit their own files or PATH. The router decides what a
+key may do, even when someone starts the agent directly.
+
+Check the source in `hyai config` and permissions in `hyai doctor`.
+Run `hyai login`, sign in with SSO and approve the code. A matching membership
+skips the team picker on updated routers. Older routers still ask.
+Confirm the team with `hyai whoami`, then start with `hyai code` or `hyai run`.
+
 ## How a seat session works
 
 A Blast seat belongs to your HostYourAI account and covers coding sessions on
@@ -328,8 +376,7 @@ seat key. Seats and their prices are on https://hostyourai.com/blast.
 
 With a seat, a session you start with `blast` or `blast run <agent>`:
 
-- runs on your seat, in every agent (Claude Code, Codex, OpenCode, Pi,
-  Hermes Agent, T3 Code, ChatGPT desktop), and gives the seat back when it ends;
+- runs on your seat in every agent and gives the seat back when it ends;
 - starts on the seat's model;
 - lists the seat's model only, because that is what the seat covers. A
   machine of your own and a model you set yourself stay on the list.
@@ -463,10 +510,13 @@ blast run claude                        # Claude Code
 blast run claude -p "fix the failing test"
 blast run codex                         # Codex CLI
 blast run chatgpt                       # ChatGPT desktop on macOS
+blast run claude-desktop                # Claude Desktop on macOS, on your team's Claude models
 blast run codex exec "fix the failing test"
 blast run opencode                      # the same as blast code
 blast run pi                            # Pi, with your own Pi setup and the router's models on top
 blast run hermes                        # Hermes Agent, with your own Hermes config
+blast run deepseek                      # DeepSeek Harness in the browser
+blast run conductor                     # Conductor on macOS
 blast run t3                            # T3 Code, with Claude Code, Codex, OpenCode and Pi inside it
 ```
 
@@ -525,6 +575,30 @@ Your old chats: ask ChatGPT for your data export (Settings, Data controls), then
 run `hyai chatgpt import <export.zip>`. Every chat becomes a file on your Mac.
 In the app, choose a project and pick the folder the command names. Nothing is
 sent anywhere by the import.
+
+### Claude Desktop on macOS
+
+Run `blast run claude-desktop` or `hyai run claude-desktop`. Claude Desktop opens
+in a second window on your router, next to your own Claude. Your own window, its
+sign-in and its chats are not touched. No Claude.ai account is needed for the
+second window. Leave the terminal open until you quit it.
+
+Claude Desktop is made for Claude models: it refuses models of other makers by
+name. So this window shows the Claude models your router holds a key for, such as
+your team's Anthropic key. Without one nothing opens, and the same goes for a team
+on a route, where another model could answer under a Claude name. For every other
+model, use `blast run chatgpt`.
+
+Chats and settings live under `~/.local/share/hyai/claude-desktop/`, one folder per
+router. Each start writes the connection settings of this window again: the router's
+address, the models and the team's connectors. The window asks hyai for the key when it needs it; the
+key is in no file. Like `blast run claude`, commands the model runs get the same
+environment as the app, with the key in it.
+
+This window does not update the app: your own Claude does that for both. When your
+company sets up Claude Desktop through device management, that setup comes first,
+and hyai does not start the window. Set `HYAI_CLAUDE_APP` to the full path of a
+different installation of `Claude.app`.
 
 ### Coming back to a session
 
@@ -636,6 +710,38 @@ nothing. `blast run hermes` runs on macOS and Linux.
   messaging gateways). It runs under your account, with your own Hermes
   settings and approvals; blast changes none of them.
 
+### DeepSeek Harness
+
+Install the supported preview with `npm install -g @deepseek-ai/dsh@0.3.0-rc.4`.
+`blast run deepseek` (or `hyai run deepseek`) starts the web app at
+`http://127.0.0.1:3080`. Use `blast run deepseek headless "run the tests"`
+for one task. Arguments after `deepseek` go to dsh.
+
+A temporary patch adds the team's warm models and selects the session model.
+Older web conversations keep the model and provider they started with.
+In dsh, do not change the HostYourAI provider address, even to fetch models, because the new address can receive your router key.
+Your profile and other providers stay in place. The key comes from the
+environment. dsh strips it from shell commands by default. Trust only plugins
+you know. blast disables feedback telemetry. Local history stays, and web
+tools and other providers can still make their own connections.
+Look for DeepSeek Harness in Logs and Usage.
+
+### Conductor
+
+Install Conductor.app on macOS. In Settings → Environment, clear conflicting
+keys and router addresses. Choose API key mode for Codex. Quit Conductor
+fully, then start it with `blast run conductor` (or `hyai run conductor`).
+An open copy keeps its original settings.
+Do not set `ANTHROPIC_BASE_URL` per repository in Conductor because Claude Code will send your router key to that address.
+
+Claude Code and Codex get the router key through the app environment.
+Never paste it into Settings. Only open trusted projects and terminals
+because they may inherit it. Codex uses a temporary home. Its local state
+is removed when the app exits. Only the HostYourAI provider in that home
+is configured to read the Codex key. Your usual Codex settings stay untouched.
+App output goes to a private `~/.cache/hyai/conductor/app.log` by default.
+Check for Conductor in Logs and Usage after a turn with each agent.
+
 ### T3 Code
 
 [T3 Code](https://github.com/pingdotgg/t3code) (MIT, by T3 Tools) is a desktop,
@@ -718,7 +824,10 @@ On your own login, blast only points the agent at the router and adds your
 router key as the `x-hyai-key` header, so the router knows who is calling
 without ever holding your vendor credential; the hint headers that carry the
 kind of work are switched on for you, and your own model settings stay
-untouched. For Codex, sign in once first (`codex login`).
+untouched. For Codex, sign in once first (`codex login`). Leave Codex's
+`chatgpt_base_url` at its default (chatgpt.com): set to the router's own
+address it would make Codex send your turns past the router, so `hyai run
+codex` refuses to start with it and names the line to remove.
 
 Other commands:
 
@@ -757,9 +866,30 @@ A key is never sent to the other kind of router: when the key and the address
 do not belong together, `blast login` stops before any request and stores
 nothing. To go back to HostYourAI: `blast login --router https://hostyourai.com`.
 
-`blast doctor` shows which router you use and fails, with the fix, when the
-key and the router do not belong together. `HYAI_BASE_URL` in your shell wins
-over the stored address.
+Each sign-in keeps a short key fingerprint with its router address. Older
+sign-ins get one on first use at that address. Changing `HYAI_BASE_URL`
+does not move a stored key to another router. If the key or address differs,
+`blast doctor` tells you where to sign in. A launch keeps the sign-in it
+started with even if you switch in another terminal.
+
+### What is left of your budget
+
+When your router has a budget for you, your key or your team, Claude Code and Pi show what is left
+under the prompt, for the model you are on. Other agents print it once at the start. For all models:
+
+```bash
+blast budget
+```
+
+A model whose budget is used up says closed and until when. A dash means the limit belongs to the
+team and only its managers see the amount.
+
+Subagents in Claude Code and Codex run on your main model. To let them choose one of your team's
+models, for example a cheaper one for a small job:
+
+```bash
+blast config set subagent_models on
+```
 
 ### Set up your router from Claude Code
 
@@ -848,8 +978,8 @@ never sent there, and a HostYourAI key is refused as an endpoint key. A
 session on the endpoint has no seat and no telemetry, and asks HostYourAI
 nothing. OpenCode, Pi and Hermes speak the OpenAI API; Claude Code needs
 `/v1/messages` and Codex `/v1/responses` on the endpoint as well (Ollama has
-both). T3 Code, agy
-and the ChatGPT app do not run on an endpoint. An address that is not on
+both). T3 Code, agy, DeepSeek Harness, Conductor, the ChatGPT app and Claude
+Desktop do not run on an endpoint. An address that is not on
 this machine has to be `https://`.
 
 `blast login` without flags signs in at HostYourAI again and stops using the
@@ -889,6 +1019,12 @@ password.
 
     blast run claude --private     # this session stays off the board
 
+Conductor and dsh web can open several folders. The router uses the folder
+in each request for the Board.
+
+With `--private` no agent starts until the router confirms that the session
+stays off the Board.
+
 ## Session notice and managed settings
 
 Two things a team or company arranges once, for everyone who works on its
@@ -902,8 +1038,7 @@ notice in the router's Settings (Session notice); a team adds its own in
 Control: Teams, the team, Setup. When both are set, blast shows the company's
 notice above the team's.
 
-`blast`, `blast run claude`, `blast run codex`, `blast run chatgpt`, `blast run opencode` and
-`blast run t3` print the notice before the tool starts. When the team ticked
+`blast` and `blast run <agent>` print the notice before the tool starts. When the team ticked
 "ask to confirm", you press Enter once per session to start. Without a
 terminal (a script, CI) the notice goes to stderr and the tool starts by
 itself. blast keeps the last notice it saw, per router and key, so it still
@@ -980,7 +1115,8 @@ The settings:
 | `model` | The model `blast code` starts on, for example `zai-org/GLM-5.3`, or `hyai/auto` to let the router pick per request | your seat's model, else the best warm model |
 | `small_model` | The model the agent uses for small jobs such as session titles | a fast model from the small model list |
 | `base_url` | The router address (endpoint) blast and the agent talk to. Your key is sent here | `https://hostyourai.com/api/v1` |
-| `agent` | The agent blast starts: `opencode`, `codex`, `chatgpt` (macOS), `claude`, `pi`, `hermes`, `t3` or `agy` | the first one installed (`opencode` under the name hyai) |
+| `team` | The team name or ID to request at browser sign-in | unset |
+| `agent` | The agent blast starts: `opencode`, `codex`, `chatgpt` (macOS), `claude`, `claude-desktop` (macOS), `pi`, `hermes`, `t3`, `agy`, `deepseek` or `conductor` (macOS) | the first one installed (`opencode` under the name hyai) |
 | `pay_as_you_go_fallback` | `on` lets a session start pay as you go under blast on an account without a seat. Never when the seat cannot be looked up, when Blast does not answer for the key, or for a seat holder (agy and T3 Code's app providers included): that takes `--pay-as-you-go` | `off`: the session stops and says why |
 | `tool_budget` | Caps what a tool hands back to the model: Bash output 12000 characters and MCP output 8000 tokens in Claude Code, 4000 tokens in Codex, 1000 lines or 16 KB in OpenCode 2 | on for Blast seat sessions only, while it is measured |
 | `endpoint` | An OpenAI-compatible endpoint of your own; set it with `blast login --endpoint <url>` | none |
@@ -1003,9 +1139,9 @@ dropping the turn, and OpenCode 2 compacts before the next turn.
 
 `base_url` takes the same address forms as `blast login --router`: the root of
 a router, its `/v1` address or its `/ui` page. It must be `https://` (plain
-`http://` only for localhost). After changing it, `blast doctor` checks that
-the router answers and accepts your key. `HYAI_BASE_URL` wins over the stored
-value. `blast help settings` has the full list.
+`http://` only for localhost). Unless IT locks the address, `HYAI_BASE_URL`
+wins over the stored value. Switch sign-ins with `blast login --use` or sign
+in at the new address. `blast help settings` has the full list.
 
 ## Your own dedicated instance
 
@@ -1172,7 +1308,9 @@ version: [CHANGELOG.md](CHANGELOG.md).
 
 In order of precedence:
 
-1. `HYAI_API_KEY` in the environment. It always wins and is never stored.
+1. You choose where to send `HYAI_API_KEY`. The CLI never saves it.
+   A locked router or team ignores it. With an unlocked managed address,
+   it works only when `HYAI_BASE_URL` names a different router.
 2. On macOS: the login keychain (service `com.hostyourai.code`), written and
    read with the system `security` command.
 3. Elsewhere, or when the keychain is not available:
@@ -1214,7 +1352,7 @@ with the key filled in. Do not paste that output into an issue or a chat.
 
 ### What blast sends (telemetry)
 
-Every agent blast starts reports what it did to the router it talks to, with
+When started directly, Claude Code, Codex and OpenCode report to the router with
 the same key: sessions, turns, tools, permission decisions, tokens, timings and
 errors as OpenTelemetry, never the prompts, answers or file contents. The
 router keeps it next to its own request log, so one dashboard covers Claude
@@ -1251,8 +1389,8 @@ script itself (its `install.sh.sha256`) or, for an npm install, the tarball
 blast is made by HostYourAI B.V., Groningen, the Netherlands, and published
 under the MIT licence (`LICENSE`).
 
-blast contains no coding agent. Claude Code, Codex, ChatGPT desktop, OpenCode, Pi, Hermes Agent
-and T3 Code are independent projects that you install yourself; they are not
+blast contains no coding agent. The tools in "Another agent" are independent
+projects that you install yourself. They are not
 made by, endorsed by or affiliated with HostYourAI. Their licences, the note on
 Node.js (which the installer downloads from nodejs.org) and the note on the
 small part of OpenCode's home screen that blast adapts are in

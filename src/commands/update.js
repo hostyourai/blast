@@ -6,6 +6,7 @@ import {
   BLAST_INSTALLER,
   INSTALLER,
   MANUAL_UPDATE,
+  blastNameTaken,
   announcedBaseUrl,
   blastOrigin,
   compareVersions,
@@ -124,6 +125,19 @@ export async function update(args, {
 
   try {
     out.write(`Installing hyai ${latest.version}...\n`);
+    if (blastNameTaken(root, where)) {
+      try {
+        replaceOwnInstall(file, root);
+        for (const name of ['hyai.js', 'blast.js']) {
+          const bin = path.join(root, 'bin', name);
+          if (fs.existsSync(bin)) fs.chmodSync(bin, 0o755);
+        }
+      } catch (e) {
+        throw new UserError(`${e.message}\nhyai ${VERSION} is still in place.`);
+      }
+      out.write(`Updated hyai ${VERSION} to ${latest.version}. The blast next to it has its own installer and stays as it is; update it with: blast update\n`);
+      return 0;
+    }
     const res = npm(['install', '-g', file]);
     if (res.status !== 0) {
       throw new UserError([

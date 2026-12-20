@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { UserError } from './errors.js';
 import { configDir } from './paths.js';
-import { readFile, setSetting, unsetSetting } from './settings.js';
+import { ORGANISATION, checkLock, readFile, setSetting, unsetSetting } from './settings.js';
 import { isLoopback, keyKind, normaliseEndpoint } from './routers.js';
 import { parkInKeychain, parkedInKeychain, unparkFromKeychain } from './keystore.js';
 import { NOT_CHAT_ID } from './preferences.js';
@@ -66,9 +66,9 @@ export function endpointKeyFrom(value) {
   return key;
 }
 
-/** The endpoint sessions start on, or null: set with login --endpoint, and HYAI_BASE_URL wins over it. */
+/** The endpoint sessions start on, or null: set with login --endpoint. HYAI_BASE_URL and a router the organisation locked win over it. */
 export function activeEndpoint(env = process.env) {
-  if (env.HYAI_BASE_URL) return null;
+  if (env.HYAI_BASE_URL || env[ORGANISATION]?.locked.includes('base_url')) return null;
   const stored = readFile(env).endpoint;
   if (typeof stored !== 'string' || stored === '') return null;
   try {
@@ -235,6 +235,7 @@ export async function endpointModels(base, key, { fetchImpl = globalThis.fetch, 
  * model with it, then the key per origin and the address as the place sessions start.
  */
 export async function loginEndpoint(given, { env = process.env, out, ask, fetchImpl }) {
+  checkLock(env, 'base_url');
   const base = normaliseEndpoint(given);
   const origin = originOf(base);
   const local = isLoopback(base);

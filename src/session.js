@@ -1,19 +1,10 @@
 import { loadSettings } from './settings.js';
-import { resolveKey } from './keystore.js';
+import { keyForRouter } from './profiles.js';
 import { fetchModels } from './router.js';
 import { agentModels, autopilotRow, chooseModel, chooseSmallModel, routerOf, routerDownMessage } from './models.js';
 import { mismatch } from './routers.js';
 import { UserError } from './errors.js';
 import { startOnSeat, withSeatModels } from './blast.js';
-
-/**
- * A key is never sent to the other kind of router: a hyr- key only goes to a
- * router of your own, a hyai-rt- key only to HostYourAI.
- */
-export function assertKeyFits(key, settings, env = process.env) {
-  const m = mismatch(key, settings.base_url, { fromEnv: Boolean(env.HYAI_BASE_URL) });
-  if (m) throw new UserError(`${m.problem}. Nothing was sent.\n${m.fix}`);
-}
 
 /**
  * The models a session offers and the two it starts on. A key that follows a
@@ -43,27 +34,13 @@ export function chooseWithSeats(rows, settings, seats) {
   return Array.isArray(seats) && seats.length > 0 ? startOnSeat(plan, seats, settings).plan : plan;
 }
 
-/** The key, or a plain instruction on how to get one in place. */
-export function requireKey(env = process.env) {
-  const found = resolveKey(env);
-  if (!found) {
-    throw new UserError('No router key found. Run "hyai login", or set HYAI_API_KEY.');
-  }
-  return found;
-}
-
-/**
- * Everything a coding session needs, decided from the live model list:
- * which models go into the agent and which two are the defaults.
- */
-/**
- * The sign-in a launch runs on, read in one go: the settings, the key, and where the key came
- * from. A key never goes to the other kind of router.
- */
+// Capture the pair before any request, including the first account lookup.
 export function readSignIn(env = process.env, settings = loadSettings(env)) {
-  const { key, source } = requireKey(env);
-  assertKeyFits(key, settings, env);
-  return { settings, key, source };
+  const found = keyForRouter(settings.base_url, env);
+  if (!found) throw new UserError('No router key found. Run "hyai login", or set HYAI_API_KEY.');
+  const m = mismatch(found.key, settings.base_url, { fromEnv: Boolean(env.HYAI_BASE_URL) });
+  if (m) throw new UserError(`${m.problem}. Nothing was sent.\n${m.fix}`);
+  return { settings, ...found };
 }
 
 export async function planSession({ env = process.env, fetchImpl, seats = null, signIn = null } = {}) {

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
-import { loadSettings } from '../settings.js';
+import { loadSettings, ORGANISATION, reportOrganisation } from '../settings.js';
 import { describeKind, mismatch, routerKind } from '../routers.js';
-import { describeSource, keyFile, resolveKey } from '../keystore.js';
+import { describeSource, keyFile } from '../keystore.js';
+import { keyForRouter } from '../profiles.js';
 import { fetchModels } from '../router.js';
 import { accountLine, fetchAccount } from '../account.js';
 import { routerDownMessage } from '../models.js';
@@ -29,15 +30,15 @@ export async function doctor(_args, { env = process.env, out = process.stdout, f
     out.write(`warn  ${text}\n`);
   };
 
-  // 1. Node
   const major = Number(String(nodeVersion).split('.')[0]);
   if (major >= MIN_NODE_MAJOR) pass(`Node ${nodeVersion}`);
   else fail(`Node ${nodeVersion} is too old, version ${MIN_NODE_MAJOR} or newer is needed`);
 
-  // 2. Settings and key
+  if (env[ORGANISATION]?.problem) warn(env[ORGANISATION].problem);
   let settings = null;
   try {
     settings = loadSettings(env);
+    reportOrganisation(env, pass);
     const via = env.HYAI_BASE_URL ? ', from HYAI_BASE_URL' : '';
     pass(`Router: ${describeKind(routerKind(settings.base_url))} at ${settings.base_url}${via}`);
   } catch (e) {
@@ -46,12 +47,12 @@ export async function doctor(_args, { env = process.env, out = process.stdout, f
 
   let found = null;
   try {
-    found = resolveKey(env);
+    if (settings) found = keyForRouter(settings.base_url, env);
+    if (found) pass(`Router key present (from ${describeSource(found.source, env)})`);
+    else if (settings) fail('No router key. Run "hyai login" or set HYAI_API_KEY');
   } catch (e) {
     fail(e.message);
   }
-  if (found) pass(`Router key present (from ${describeSource(found.source, env)})`);
-  else fail('No router key. Run "hyai login" or set HYAI_API_KEY');
   // hyai writes the key file 0600, but a copy, a restore or a provisioning script may not.
   if (found && found.source === 'file' && process.platform !== 'win32') {
     const file = keyFile(env);
@@ -69,8 +70,7 @@ export async function doctor(_args, { env = process.env, out = process.stdout, f
     const m = mismatch(found.key, settings.base_url, { fromEnv: Boolean(env.HYAI_BASE_URL) });
     if (m) {
       mismatched = true;
-      fail(m.problem);
-      out.write(`      ${m.fix}\n`);
+      fail(`${m.problem}. ${m.fix}`);
     }
   }
 

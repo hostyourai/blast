@@ -138,12 +138,12 @@ test('a session on the endpoint: its models, its key or none, no seat, no teleme
   }
 });
 
-test('T3 Code and agy do not run on an endpoint; HYAI_BASE_URL wins over it; blast login goes back to HostYourAI', async () => {
+test('T3 Code, agy, DeepSeek Harness and Conductor do not run on an endpoint; HYAI_BASE_URL wins over it; blast login goes back to HostYourAI', async () => {
   const ep = await fakeEndpoint();
   const env = tempEnv({ HYAI_API_KEY: FAKE_KEY });
   try {
     assert.equal(await main(['login', '--endpoint', ep.root], { program: 'blast', env, ...io() }), 0);
-    for (const agent of ['t3', 'agy', 'chatgpt']) {
+    for (const agent of ['t3', 'agy', 'chatgpt', 'claude-desktop', 'deepseek', 'conductor']) {
       env.HYAI_AGENT_BIN = fakeBin(env, agent);
       await assert.rejects(main(['run', agent], { program: 'blast', env, err: sink(), out: sink(), spawnImpl: recordSpawn(0).spawnImpl }), /does not run on your own endpoint/);
     }

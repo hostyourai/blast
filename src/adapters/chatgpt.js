@@ -1,13 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
-import { dataDir, homeDir } from '../paths.js';
 import { UserError } from '../errors.js';
-import { lockFolder } from '../chatgpt-lock.js';
+import { appVersion, authArgs, findApp, helperScript, lockRoot, profileRoot } from '../desktop-app.js';
 import { routerTools } from '../mcp-servers.js';
 import { writeAtomic } from '../settings.js';
-import { HYAI_BIN, shellWord } from '../board.js';
 import { SESSION_HEADER } from '../blast.js';
 import { codexOtel, correlationMap, otlpEnv, telemetryNotes } from '../telemetry.js';
 import { MCP_GRACE_MS, buildCatalogue, bundledCatalogue, voiceBase } from './codex.js';
@@ -21,40 +17,11 @@ export const installHint = process.platform === 'darwin'
   ? 'Install ChatGPT.app (com.openai.codex) in /Applications or ~/Applications, or set HYAI_CHATGPT_APP to its path.'
   : 'ChatGPT desktop on the router requires macOS.';
 
-function bundleValue(bin, field) {
-  const plist = path.resolve(path.dirname(bin), '..', 'Info.plist');
-  const result = spawnSync('/usr/bin/plutil', ['-extract', field, 'raw', plist], { encoding: 'utf8' });
-  return result.status === 0 ? result.stdout.trim() : null;
-}
-
 export function findBinary(env = process.env) {
-  if (process.platform !== 'darwin') return null;
-  const apps = env.HYAI_CHATGPT_APP
-    ? [env.HYAI_CHATGPT_APP]
-    : ['/Applications/ChatGPT.app', path.join(homeDir(env), 'Applications/ChatGPT.app')];
-  for (const app of apps) {
-    const bin = path.resolve(app, 'Contents', 'MacOS', 'ChatGPT');
-    try {
-      fs.accessSync(bin, fs.constants.X_OK);
-      if (fs.statSync(bin).isFile() && bundleValue(bin, 'CFBundleIdentifier') === 'com.openai.codex') return bin;
-    } catch { /* try the other Applications folder */ }
-  }
-  return null;
+  return findApp({ name: 'ChatGPT', bundleId: 'com.openai.codex', override: env.HYAI_CHATGPT_APP }, env);
 }
 
-// Asking the GUI for --version would launch the person's ordinary profile.
-export function version(bin) {
-  return bundleValue(bin, 'CFBundleShortVersionString');
-}
-
-/** Codex reads a token from the provider command and a JSON object from the MCP shell command. */
-export function desktopAuth([baseUrl, format], { env = process.env, out = process.stdout } = {}) {
-  if (out.isTTY) throw new UserError('Cannot write a router credential to a terminal.');
-  const key = env.HYAI_API_KEY?.trim();
-  if (!key || !baseUrl || env.HYAI_BASE_URL !== baseUrl) throw new UserError('The active router changed. Restart hyai run chatgpt.');
-  out.write((format === 'headers' ? JSON.stringify({ Authorization: `Bearer ${key}` }) : key) + '\n');
-  return 0;
-}
+export const version = appVersion;
 
 async function catalogue({ config, bin, env, key, telemetry, fetchImpl = globalThis.fetch }) {
   const url = `${config.baseUrl}/codex/catalog`;
@@ -81,17 +48,8 @@ async function catalogue({ config, bin, env, key, telemetry, fetchImpl = globalT
   return { file, url: null };
 }
 
-// Codex 0.178 takes an absolute executable path when granting the helper environment variables.
-// Its shell command form cannot reliably quote paths with spaces under that restriction.
-function headersHelper(home, args) {
-  const file = path.join(home, 'mcp-headers');
-  const command = [process.execPath, ...args, 'headers'].map(shellWord).join(' ');
-  writeAtomic(file, `#!/bin/sh\nexec ${command}\n`, 0o700);
-  return file;
-}
-
 function settingsFor({ config, models, telemetry, mcp, home }) {
-  const args = [HYAI_BIN, '_chatgpt-auth', config.baseUrl];
+  const args = authArgs(config.baseUrl);
   const headers = correlationMap(telemetry);
   return {
     '': {
@@ -115,7 +73,9 @@ function settingsFor({ config, models, telemetry, mcp, home }) {
     },
     'mcp_servers.hyai': {
       url: mcp?.url,
-      http_headers_helper: mcp && headersHelper(home, args),
+      // Codex 0.178 takes an absolute executable path when granting the helper environment variables.
+      // Its shell command form cannot reliably quote paths with spaces under that restriction.
+      http_headers_helper: mcp && helperScript(path.join(home, 'mcp-headers'), [...args, 'headers']),
       http_headers_helper_env_vars: mcp && ['HYAI_API_KEY', 'HYAI_BASE_URL'],
     },
     // Only the router can identify its own tools among the connectors at this gateway.
@@ -129,15 +89,8 @@ function settingsFor({ config, models, telemetry, mcp, home }) {
   };
 }
 
-function profileRoot(baseUrl, env) {
-  const router = createHash('sha256').update(baseUrl).digest('hex').slice(0, 20);
-  return path.resolve(dataDir(env), id, router);
-}
-
 export function lockProfile(baseUrl, env) {
-  const root = profileRoot(baseUrl, env);
-  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-  return lockFolder(root, 'ChatGPT is already open on this router: use that window, or close it first');
+  return lockRoot(id, 'ChatGPT', baseUrl, env);
 }
 
 export async function prepareLaunch({ bin, config, key, args = [], env = process.env, telemetry, mcp, fetchImpl, routerUrl = config.baseUrl }) {
@@ -145,7 +98,7 @@ export async function prepareLaunch({ bin, config, key, args = [], env = process
     throw new UserError('hyai run chatgpt manages --user-data-dir to keep your chats separate.');
   }
   // On a Blast seat config.baseUrl is this launch's relay. Chats belong to the router behind it.
-  const root = profileRoot(routerUrl, env);
+  const root = profileRoot(id, routerUrl, env);
   const home = path.join(root, 'codex');
   const profile = path.join(root, 'user-data');
   const configFile = path.join(home, 'config.toml');

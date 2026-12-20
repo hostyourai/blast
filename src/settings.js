@@ -2,12 +2,40 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { configDir, configFile } from './paths.js';
+import { terminalText } from './format.js';
 import { UserError } from './errors.js';
 import { normaliseEndpoint, normaliseRouterUrl } from './routers.js';
 import { collectorUrlProblem } from './telemetry.js';
 
 export const DEFAULT_BASE_URL = 'https://hostyourai.com/api/v1';
 export const DEFAULT_AGENT = 'opencode';
+
+// One trusted snapshot per command. No shell variable can supply it.
+export const ORGANISATION = Symbol('organisation');
+
+/** A copy of the shell. Windows can list Path but answer PATH; a plain copy would lose it. */
+export function copyShell(source) {
+  const env = { ...source };
+  if (source.PATH !== undefined) env.PATH = source.PATH;
+  return env;
+}
+
+export function looksLikeCredential(value) {
+  // The router's board and MCP credential prefixes, plus device and setup tokens.
+  return /\b(?:(?:hyai-rt|hy[rdstl]|hyst|[spr]k|glpat|gldt|glrt|xox[abprs]|xapp)-|(?:gh[pousr]|github_pat|[spr]k_live)_|Bearer\s+)/i.test(value)
+    || /\b(?:AKIA|ASIA|AIza|ya29\.|eyJ)[\w.-]+/.test(value);
+}
+
+export function validTeam(value) {
+  return terminalText(value) === value && [...value].length <= 100 && !looksLikeCredential(value);
+}
+
+export function checkLock(env, key, value) {
+  const policy = env[ORGANISATION];
+  if (policy?.locked.includes(key) && value !== policy.values[key]) {
+    throw new UserError(`Your organisation manages ${key}.`);
+  }
+}
 
 // The keys a user may read and write with `hyai config`. The stored router key
 // is deliberately not one of them: it never travels through this path.
@@ -20,7 +48,9 @@ export const DEFAULT_AGENT = 'opencode';
 export const SETTING_KEYS = [
   'model',
   'small_model',
+  'subagent_models',
   'base_url',
+  'team',
   'agent',
   'telemetry',
   'telemetry_content',
@@ -51,6 +81,7 @@ export const SETTING_HELP = {
     'to let the router pick per request. Not set: the best warm model.',
     'The models you can use: hyai models',
   ],
+  subagent_models: ['Let Claude Code and Codex subagents choose a team model (on or off, default off).'],
   small_model: [
     'The model the agent uses for small jobs such as session titles.',
     'Not set: a fast model from the small model list.',
@@ -60,8 +91,9 @@ export const SETTING_HELP = {
     `sent here. Default ${DEFAULT_BASE_URL}. For a router of your own`,
     'give its address; its root or /ui page works too. HYAI_BASE_URL wins.',
   ],
+  team: ['The team name or ID to request at the next browser sign-in.'],
   agent: [
-    'The agent hyai starts: opencode (default), codex, chatgpt (macOS), claude, pi, hermes, agy or t3 (T3 Code).',
+    'The agent hyai starts: opencode (default), codex, chatgpt (macOS), claude, claude-desktop (macOS), pi, hermes, agy, deepseek, conductor (macOS) or t3 (T3 Code).',
     'You install the agent yourself.',
   ],
   telemetry: [
@@ -107,6 +139,7 @@ export const SETTING_HELP = {
 const DEFAULTS = {
   model: null,
   small_model: null,
+  subagent_models: 'off',
   base_url: DEFAULT_BASE_URL,
   agent: DEFAULT_AGENT,
   telemetry: 'on',
@@ -193,27 +226,46 @@ export function assertSettingKey(key) {
 }
 
 /**
- * The agent the person chose (hyai config set agent), or null. loadSettings fills in the
- * default (opencode) for everyone; that is no choice, and blast picks an installed agent then.
+ * The agent the person or the organisation chose, or null. loadSettings fills in the default
+ * (opencode) for everyone; that is no choice, and blast picks an installed agent then.
  */
 export function explicitAgent(env = process.env) {
-  const stored = readFile(env);
-  return typeof stored.agent === 'string' && stored.agent.trim() !== '' ? stored.agent.trim() : null;
+  const { settings, sources } = settingsWithSources(env);
+  return sources.agent ? settings.agent.trim() || null : null;
 }
 
-/** Effective settings: stored values over defaults, HYAI_BASE_URL over both. */
 export function loadSettings(env = process.env) {
+  return settingsWithSources(env).settings;
+}
+
+export function settingsWithSources(env, router = null) {
   const stored = readFile(env);
-  const settings = { ...DEFAULTS };
+  const policy = env[ORGANISATION];
+  const settings = { ...DEFAULTS, ...policy?.values };
+  const sources = {};
+  for (const key of Object.keys(policy?.values || {})) sources[key] = 'organisation';
   // A file written by 0.10 or 0.11 still has the seat_* names; they count
   // unless the new name is set next to them.
   for (const [old, now] of Object.entries(SETTING_ALIASES)) {
     if (typeof stored[old] === 'string' && stored[old] !== '' && !(typeof stored[now] === 'string' && stored[now] !== '')) settings[now] = stored[old];
   }
   for (const key of SETTING_KEYS) {
-    if (typeof stored[key] === 'string' && stored[key] !== '') settings[key] = stored[key];
+    if (typeof stored[key] === 'string' && stored[key] !== '') {
+      if (key === 'team' && !validTeam(stored[key])) continue;
+      settings[key] = stored[key];
+      sources[key] = key === 'base_url' && stored[key] === policy?.values[key] ? 'personal, also organisation default' : 'personal';
+    }
   }
-  if (env.HYAI_BASE_URL) {
+  if (policy?.profileBase) {
+    settings.base_url = policy.profileBase;
+    sources.base_url = 'personal';
+  }
+  if (router !== null) {
+    settings.base_url = normaliseRouterUrl(router);
+    checkLock(env, 'base_url', settings.base_url);
+    sources.base_url = '--router';
+  } else if (env.HYAI_BASE_URL) {
+    sources.base_url = 'HYAI_BASE_URL';
     // The same address forms as hyai login --router: the root or /ui of a router works too.
     try {
       settings.base_url = normaliseRouterUrl(env.HYAI_BASE_URL);
@@ -221,8 +273,25 @@ export function loadSettings(env = process.env) {
       settings.base_url = env.HYAI_BASE_URL;
     }
   }
+  for (const key of policy?.locked || []) {
+    settings[key] = policy.values[key];
+    sources[key] = 'organisation, locked';
+  }
   settings.base_url = normaliseBaseUrl(settings.base_url);
-  return settings;
+  return { settings, sources };
+}
+
+export function sourceLabel(env, sources, key) {
+  return env[ORGANISATION]?.values[key] ? ` (${sources[key]})` : '';
+}
+
+export function reportOrganisation(env, write) {
+  const policy = env[ORGANISATION];
+  if (!policy || policy.problem) return;
+  const { settings, sources } = settingsWithSources(env);
+  for (const key of Object.keys(policy.values)) {
+    write(`${key} = ${settings[key]}${sourceLabel(env, sources, key)}`);
+  }
 }
 
 export function getSetting(key, env = process.env) {
@@ -233,10 +302,13 @@ export function getSetting(key, env = process.env) {
 export function setSetting(key, value, env = process.env) {
   assertSettingKey(key);
   key = resolveSettingKey(key);
+  checkLock(env, key);
   if (typeof value !== 'string' || value.trim() === '') {
     throw new UserError(`Give a value: hyai config set ${key} <value>`);
   }
   let clean = value.trim();
+  if (key === 'team' && !validTeam(clean)) throw new UserError('Give a team name or ID without credentials.');
+  if (key === 'subagent_models' && !['on', 'off'].includes(clean)) throw new UserError('Set subagent_models to on or off.');
   // The same address forms as hyai login --router: the root or /ui of a router works too.
   if (key === 'base_url') clean = normaliseRouterUrl(clean);
   if (key === 'endpoint') clean = normaliseEndpoint(clean);
@@ -257,6 +329,7 @@ export function setSetting(key, value, env = process.env) {
 export function unsetSetting(key, env = process.env) {
   assertSettingKey(key);
   key = resolveSettingKey(key);
+  checkLock(env, key);
   const data = readFile(env);
   // Unsetting the new name also clears the old one, or the alias would come back.
   for (const [old, now] of Object.entries(SETTING_ALIASES)) if (now === key) delete data[old];

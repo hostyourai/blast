@@ -133,6 +133,13 @@ test('codex own login after a router run starts on Codex\'s first listed model, 
   }
 });
 
+test('OpenAI\'s open models run on the router, not on a ChatGPT login, whatever their name starts with', () => {
+  for (const m of ['gpt-oss-120b', 'GPT-OSS-20b', 'openai/gpt-oss-120b']) assert.equal(codex.isOpenAiModel(m), false, m);
+  for (const m of ['gpt-6-astra', 'gpt-5.5-codex', 'codex-mini', 'o3']) assert.equal(codex.isOpenAiModel(m), true, m);
+  // Also when a Codex lists one: its own login does not serve it.
+  assert.equal(codex.isOpenAiModel('gpt-oss-120b', [{ slug: 'gpt-oss-120b' }]), false);
+});
+
 test('codex own login keeps an OpenAI model, a model the user passes, and no saved model', () => {
   const env = tempEnv();
   let asked = 0;
@@ -230,6 +237,12 @@ test('claude own login adds the team rows to /model and keeps Claude models', ()
   } finally {
     cleanup(env);
   }
+});
+
+test('codex own login lists an open model once, as the team has it, also when Codex brings one', () => {
+  const bundled = [...BUNDLED, { ...BUNDLED.find((m) => m && m.slug), slug: 'gpt-oss-120b' }].map((m) => ({ ...m, tool_mode: null, use_responses_lite: false, context_window: 272000 }));
+  const slugs = codex.seatCatalogue(bundled, [{ ...TEAM[0], id: 'gpt-oss-120b' }]).models.map((m) => m.slug);
+  assert.deepEqual(slugs.filter((m) => m === 'gpt-oss-120b').length, 1, slugs.join(' '));
 });
 
 test('codex own login lists its own OpenAI models first, then the team rows', () => {

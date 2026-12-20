@@ -54,3 +54,16 @@ export function cleanRouterText(value, depth = 0) {
   if (Array.isArray(value)) return value.map((v) => cleanRouterText(v, depth + 1));
   return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanRouterText(v, depth + 1)]));
 }
+
+/**
+ * A model id as a person reads it. An open-weights slug carries its publisher and dashes
+ * (zai-org/GLM-5.3-Flash is "GLM 5.3 Flash", the same rule as the router's own display name);
+ * an API id without a publisher (gpt-6-luna) is the name people know it by and stays as it is.
+ * A model's own name, never a provider's.
+ */
+export function readableName(id) {
+  const text = String(id);
+  const at = text.lastIndexOf('/');
+  if (at < 0 || at === text.length - 1) return text;
+  return text.slice(at + 1).replace(/[-_]+/g, ' ').trim() || text;
+}

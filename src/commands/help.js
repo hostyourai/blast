@@ -14,23 +14,23 @@ Start
 Other agents
   hyai run claude       the same in Claude Code
   hyai run codex        the same in Codex
-  hyai run chatgpt      the ChatGPT desktop app (Mac), next to your own; old chats: hyai chatgpt import <export.zip>
+  hyai run chatgpt      the ChatGPT app (Mac), next to your own; old chats: hyai chatgpt import <export.zip>
+  hyai run claude-desktop   the Claude app (Mac), next to your own, on your team's Claude models
   hyai run opencode     the same in OpenCode
   hyai run pi           the same in Pi
   hyai run hermes       the same in Hermes Agent, with your own Hermes config
   hyai run agy          the same in Antigravity CLI
-  hyai run t3           T3 Code (the Mac app when installed), with Claude Code, Codex, OpenCode and Pi on the router
-                        Claude Code and Codex: your own subscription where the route has that step
+  hyai run deepseek     DeepSeek Harness in the browser or headless
+  hyai run conductor    Conductor on macOS with Claude Code and Codex
+  hyai run t3           T3 Code with Claude Code, Codex, OpenCode and Pi, or your own subscription
   hyai run claude --resume <id>   come back to a session; hyai prints this line on exit
 
-Models
+Models, key and router
   hyai models           the models your key can use, with prices (--json for scripts)
   hyai last             the model that answered your last requests, and why
+  hyai budget           what is left per model and when it resets
   hyai capacity         load and speed of your own GPU box now (--help for all)
-
-Key and router
-  hyai login            sign in in the browser (--key pastes a key, --use <n> switches)
-  hyai login -r <url>   the same for a router of your own
+  hyai login            sign in in the browser (-r <url>: your own router, --key pastes a key, --use <n> switches)
   hyai logout           remove the stored key (keychain and auth.json)
 
 Settings and checks
@@ -55,7 +55,7 @@ Examples:
 
 Environment: HYAI_API_KEY (wins over the stored key), HYAI_BASE_URL (wins over
              base_url), HYAI_AGENT_BIN (path of the agent binary),
-             HYAI_CHATGPT_APP (path to ChatGPT.app on macOS)
+             HYAI_CHATGPT_APP and HYAI_CLAUDE_APP (path to the app on macOS)
 
 Files: settings in ~/.config/hyai/config.json (no secret in it), the key in
        ~/.config/hyai/auth.json (mode 0600), or in the keychain on macOS
@@ -91,6 +91,7 @@ function blastSections() {
     { title: 'Account', rows: [
       ['blast whoami', 'your account and your Blast seats'],
       ['blast models', 'the models you can use, with prices'],
+      ['blast budget', 'what is left per model and when it resets'],
       ['blast last', 'the model that answered your last requests, and why'],
       ['blast update', 'install the newest version'],
     ] },
@@ -129,7 +130,7 @@ export function blastHelp({ color = false, depth = 'truecolor' } = {}) {
   ];
   for (const { title, rows, notes = [] } of blastSections()) {
     lines.push('', pink(title));
-    for (const [command, what] of rows) lines.push(`  ${command.padEnd(COLUMN)}${dim(what)}`);
+    for (const [command, what] of rows) lines.push(`  ${command.padEnd(COLUMN - 2)}  ${dim(what)}`);
     for (const note of notes) lines.push(dim(`  ${note}`));
   }
   return `${lines.join('\n')}\n`;

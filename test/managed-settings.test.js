@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { storeKey } from '../src/keystore.js';
+import { setSetting } from '../src/settings.js';
 import { FAKE_KEY, cleanup, mockRouter, sink, tempEnv } from './helpers.js';
 
 const OWN_KEY = 'hyr-REPLACE_ME_PLACEHOLDER';
@@ -71,6 +72,7 @@ test('hyai whoami and hyai doctor say when managed settings conflict', async () 
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   const managed = () => ({ path: '/Library/Application Support/ClaudeCode/managed-settings.json', settings: { modelPicker: { replaceBuiltInOptions: true } } });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     const out = sink();
     assert.equal(await whoami([], { env, out, fetchImpl: localOnly, readManaged: managed }), 0);
@@ -190,6 +192,7 @@ test('hyai doctor prints the snippet for the models this key can use', async () 
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   const managed = () => ({ path: '/Library/Application Support/ClaudeCode/managed-settings.json', source: 'file', settings: ACME });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     const out = sink();
     await doctor([], { env, out, fetchImpl: localOnly, readManaged: managed });

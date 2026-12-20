@@ -3,12 +3,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 
+import { codexChoices } from '../subagents.js';
+import { pickerBudget } from '../budget.js';
 import { AUTOPILOT_ID } from '../preferences.js';
 import { autopilotLabel } from '../models.js';
 import { codexOverrides, otlpEnv, seatHeaders, telemetryNotes } from '../telemetry.js';
 import { codexBudget } from '../launch-profile.js';
 import { launchFile, writeLaunchFile } from '../launch-files.js';
 import { probeEnv } from '../probe-env.js';
+import { UserError } from '../errors.js';
 
 // Adapter for the Codex CLI (https://github.com/openai/codex, Apache 2.0).
 //
@@ -217,8 +220,107 @@ export function buildCatalogue(bundled, models) {
  *     HTTP the router can see
  * No model override: the user's own Codex model and settings stay, except a
  * router model left behind by an earlier `hyai run codex` (see seatModel).
+ *
+ * Workspace routing discovery (checked on Codex 0.165.0, 0.177.4, 0.178.0 and the
+ * desktop app's 0.178.0-alpha.5, 17 Dec 2026, with tools/codex-seat-capture): before a turn Codex
+ * asks `<chatgpt_base_url>/wham/accounts/check` for the account's workspace origin. It moves a
+ * provider named "OpenAI" to that origin (same path, same headers, x-hyai-key included) only when
+ * the provider is bound to the workspace: its base URL is chatgpt.com's own Codex backend, its
+ * origin is chatgpt_base_url's, or the discovered origin is its own. With chatgpt_base_url on
+ * chatgpt.com (Codex's default) none of that holds for the router, so the model list, every turn,
+ * compaction and image input reach the router, and the name keeps Codex's own-backend extras
+ * (remote compaction, x-codex-routing-hint, zstd). With chatgpt_base_url on the router's origin
+ * every turn went past the router with the router key, so the launch refuses that (discoveryBypass).
  */
 export const SEAT_PROVIDER_ID = 'hyai-seat';
+
+/** A `-c key=value` value as Codex reads it: TOML, else the bare text. Only strings matter here. */
+function configValue(raw) {
+  const v = String(raw).trim();
+  const quoted = v.match(/^"((?:[^"\\]|\\.)*)"$/) || v.match(/^'([^']*)'$/);
+  if (quoted) {
+    try {
+      return v.startsWith('"') ? JSON.parse(v) : quoted[1];
+    } catch {
+      return quoted[1];
+    }
+  }
+  return v;
+}
+
+/** What Codex's own flags say, up to `--` (after it comes the prompt): each `-c` pair and the last `-p`. */
+function codexFlags(args = []) {
+  const pairs = [];
+  let profile = null;
+  const end = args.indexOf('--');
+  const own = (end < 0 ? args : args.slice(0, end)).map(String);
+  for (let i = 0; i < own.length; i += 1) {
+    const m = own[i].match(/^(?:(-c|--config)|(-p|--profile))$/);
+    if (m) {
+      i += 1;
+      if (own[i] === undefined) break;
+      if (m[1]) pairs.push(own[i]);
+      else profile = own[i];
+      continue;
+    }
+    const joined = own[i].match(/^(?:--config=|-c=?)([^]*)$/);
+    if (joined) pairs.push(joined[1]);
+    const named = own[i].match(/^(?:--profile=|-p=?)([^]*)$/);
+    if (named) profile = named[1];
+  }
+  return { pairs, profile };
+}
+
+// The key as TOML takes it: bare, or in either kind of quotes.
+const CHATGPT_BASE = /^\s*(?:chatgpt_base_url|"chatgpt_base_url"|'chatgpt_base_url')\s*=\s*/;
+
+/** `chatgpt_base_url` at the top level of one Codex config file, or null. */
+function chatgptBaseIn(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  for (const line of text.split(/^\s*\[/m)[0].split(/\r?\n/)) {
+    const value = CHATGPT_BASE.test(line) && line.replace(CHATGPT_BASE, '').match(/^("(?:[^"\\]|\\.)*"|'[^']*')/);
+    if (value) return { url: configValue(value[1]), from: file };
+  }
+  return null;
+}
+
+/**
+ * Where Codex's `chatgpt_base_url` comes from for this launch: { url, from }, or null for Codex's
+ * default. In Codex's own order: the command line, the profile it is started with (a file of its
+ * own, `<name>.config.toml`, laid over the other), config.toml.
+ */
+function chatgptBaseSetting({ args = [], env = process.env }) {
+  const { pairs, profile } = codexFlags(args);
+  const last = pairs.filter((p) => CHATGPT_BASE.test(p)).pop();
+  if (last !== undefined) return { url: configValue(last.replace(CHATGPT_BASE, '')), from: '-c chatgpt_base_url on the command line' };
+  const dir = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+  return (profile && chatgptBaseIn(path.join(dir, `${profile}.config.toml`))) || chatgptBaseIn(path.join(dir, 'config.toml'));
+}
+
+/** Codex's `chatgpt_base_url` for this launch (command line, profile, then the top of config.toml), or null. */
+export function chatgptBaseUrl({ args = [], env = process.env } = {}) {
+  const setting = chatgptBaseSetting({ args, env });
+  return setting ? setting.url : null;
+}
+
+/**
+ * The ChatGPT backend that would bind the seat provider to the account's discovered workspace
+ * origin, and so send its turns past the router: one on the router's own origin (scheme, host and
+ * port, as Codex compares them). Null when the seat stays on the router.
+ */
+export function discoveryBypass({ baseUrl, chatgptBase }) {
+  if (!chatgptBase) return null;
+  try {
+    return new URL(chatgptBase).origin === new URL(baseUrl).origin ? chatgptBase : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The top-level `model` in the user's Codex config.toml, or null. */
 export function savedModel(env = process.env) {
@@ -235,7 +337,8 @@ export function savedModel(env = process.env) {
 /** True for a model name OpenAI's own backend serves (gpt-*, o3, codex-*), never a router slug. */
 export function isOpenAiModel(name, bundled = null) {
   const m = String(name || '').trim();
-  if (!m || m.includes('/')) return false;
+  // OpenAI's open models carry its name, and run on the router, never on a ChatGPT login.
+  if (!m || m.includes('/') || /^gpt-oss/i.test(m)) return false;
   if (Array.isArray(bundled) && bundled.some((row) => row && row.slug === m)) return true;
   return /^(gpt-|chatgpt-|codex-|o[0-9])/i.test(m);
 }
@@ -312,9 +415,25 @@ export function seatCatalogue(bundled, models) {
   if (!Array.isArray(bundled) || !Array.isArray(models) || models.length === 0) return null;
   const team = buildCatalogue(bundled, models);
   if (!team) return null;
-  const own = bundled.filter((row) => row && row.slug);
+  const own = bundled.filter((row) => row && isOpenAiModel(row.slug, bundled));
   const top = own.reduce((n, row) => Math.max(n, Number(row.priority) || 0), 0);
   return { models: [...own, ...team.models.map((row, i) => ({ ...row, priority: top + i + 1 }))] };
+}
+
+function writeCatalogue(cacheDir, name, catalogue, budgets, overrides) {
+  describeBudgets(catalogue, budgets);
+  // A file of this launch's own (launch-files.js): two launches never share their model list.
+  const file = writeLaunchFile(launchFile(path.join(cacheDir, 'codex'), name), `${JSON.stringify(catalogue)}\n`);
+  overrides.push(`model_catalog_json=${toml(file)}`);
+  return file;
+}
+
+function describeBudgets(catalogue, budgets) {
+  if (!budgets) return;
+  for (const row of catalogue.models) {
+    const suffix = pickerBudget(budgets, row.slug);
+    if (suffix) row.description = (row.description || '') + suffix;
+  }
 }
 
 /**
@@ -331,7 +450,15 @@ export function voiceBase(baseUrl) {
   return `${String(baseUrl).replace(/\/+$/, '').replace(/\/v1$/i, '')}/v1/codex/realtime`;
 }
 
-export function prepareSeatLaunch({ bin, baseUrl, key, args = [], env = process.env, telemetry = null, readBundled = bundledCatalogue, models = [], cacheDir = null, keepModel = false, mcp = null }) {
+export function prepareSeatLaunch({ bin, baseUrl, key, args = [], env = process.env, telemetry = null, readBundled = bundledCatalogue, models = [], cacheDir = null, budgets, keepModel = false, mcp = null }) {
+  const backend = chatgptBaseSetting({ args, env });
+  if (backend && discoveryBypass({ baseUrl: seatBase(baseUrl), chatgptBase: backend.url })) {
+    throw new UserError([
+      `Codex's chatgpt_base_url (${backend.url}, from ${backend.from}) is on the router's own address.`,
+      'With it Codex sends your turns to the workspace address ChatGPT names for your account, past the router, with your router key.',
+      'Remove chatgpt_base_url there and start again: Codex\'s own default (chatgpt.com) is what hyai run codex needs.',
+    ].join('\n'));
+  }
   const notes = [];
   const rest = { ...env };
   // A router key in OpenAI's own variable would be sent to OpenAI as the
@@ -360,8 +487,7 @@ export function prepareSeatLaunch({ bin, baseUrl, key, args = [], env = process.
   let configFile = null;
   const catalogue = cacheDir && models.length > 0 ? seatCatalogue(ownList(), models) : null;
   if (catalogue) {
-    configFile = writeLaunchFile(launchFile(path.join(cacheDir, 'codex'), 'seat-models.json'), `${JSON.stringify(catalogue)}\n`);
-    overrides.push(`model_catalog_json=${toml(configFile)}`);
+    configFile = writeCatalogue(cacheDir, 'seat-models.json', catalogue, budgets, overrides);
     notes.push(`/model shows your OpenAI models and ${models.length} of the team's; a team model runs on the team's models.`);
   }
   // A saved team row still on the team's list works on the seat (the router serves it).
@@ -423,7 +549,7 @@ export function fitEffort(wanted, accepted) {
  * and its sideband socket then go to the relay on 127.0.0.1, which carries them and the call's
  * media to the router; the router transcribes on the team's EU speech model.
  */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, readBundled = bundledCatalogue, telemetry = null, voice = null, mcp = null, toolBudget = false, keyEnv = KEY_ENV }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, readBundled = bundledCatalogue, telemetry = null, voice = null, mcp = null, toolBudget = false, keyEnv = KEY_ENV, budgets, targets, modelOrder, subagentModels = false }) {
   const notes = [];
   const overrides = [
     // The name Codex shows for the provider: HostYourAI, or the person's own endpoint (endpoint.js).
@@ -479,14 +605,14 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
     notes.push(budget.note);
   }
   if (catalogue) {
-    // A file of this launch's own (launch-files.js): two launches never share their model list.
-    configFile = writeLaunchFile(launchFile(path.join(cacheDir, 'codex'), 'models.json'), `${JSON.stringify(catalogue)}\n`);
-    overrides.push(`model_catalog_json=${toml(configFile)}`);
+    configFile = writeCatalogue(cacheDir, 'models.json', catalogue, budgets, overrides);
   } else {
     notes.push('The model list of this Codex version could not be replaced, so /model still shows its own models. Use "hyai config set model <id>" to change the model.');
   }
 
+  const cleanup = subagentModels ? codexChoices(config.models, cacheDir, overrides, targets, budgets, modelOrder) : null;
   return {
+    ...(cleanup ? { cleanup } : {}),
     command: bin,
     args: [...overrides.flatMap((o) => ['-c', o]), ...args],
     env: { ...env, [keyEnv]: key, ...otlpEnv(telemetry, { key, agent: id }) },

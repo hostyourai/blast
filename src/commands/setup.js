@@ -1,5 +1,5 @@
-import { loadSettings } from '../settings.js';
-import { resolveKey } from '../keystore.js';
+import { loadSettings, ORGANISATION } from '../settings.js';
+import { keyForRouter } from '../profiles.js';
 import { login, parseLoginArgs } from './login.js';
 import { doctor } from './doctor.js';
 
@@ -22,11 +22,12 @@ export async function setup(args, io = {}) {
   const env = io.env || process.env;
   const out = io.out || process.stdout;
   const { router } = parseLoginArgs(args);
-  if (router !== null || !resolveKey(env)) {
+  const baseUrl = router === null ? loadSettings(env).base_url : null;
+  if (!baseUrl || env[ORGANISATION]?.hideSlot || !keyForRouter(baseUrl, env)) {
     const code = await login(args, io);
     if (code) return code;
   } else {
-    out.write(`A key for ${loadSettings(env).base_url} is stored already. Another key or router: hyai login\n`);
+    out.write(`A key for ${baseUrl} is stored already. Another key or router: hyai login\n`);
   }
   out.write('\n');
   const code = await doctor([], io);

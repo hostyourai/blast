@@ -1,5 +1,4 @@
-import { loadSettings } from '../settings.js';
-import { assertKeyFits, requireKey } from '../session.js';
+import { readSignIn } from '../session.js';
 import { OWN, routerKind } from '../routers.js';
 import { VERSION } from '../version.js';
 import { UserError } from '../errors.js';
@@ -160,9 +159,7 @@ export async function capacity(args = [], { env = process.env, out = process.std
     return 0;
   }
   const o = parseArgs(args);
-  const settings = loadSettings(env);
-  const { key } = requireKey(env);
-  assertKeyFits(key, settings, env);
+  const { settings, key } = readSignIn(env);
   if (routerKind(settings.base_url) !== OWN) {
     // With --json stdout carries JSON only, so the sentence goes to stderr.
     (o.json ? err : out).write(`hyai capacity reports on the GPU box behind a router of your own. This login is on the HostYourAI router (${settings.base_url}), which shares its capacity between customers.\n`);

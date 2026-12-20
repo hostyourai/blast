@@ -23,8 +23,8 @@ import { askLine } from './prompt.js';
 
 const LEVELS = ['presence', 'live', 'memory'];
 /** The router's name for each agent. */
-const HARNESS = { claude: 'claude-code', codex: 'codex', chatgpt: 'codex', opencode: 'opencode', t3: 't3-code' };
-const LABEL = { 'claude-code': 'Claude Code', codex: 'Codex', 'chatgpt-desktop': 'ChatGPT desktop', opencode: 'OpenCode', 't3-code': 'T3 Code', cursor: 'Cursor' };
+const HARNESS = { claude: 'claude-code', 'claude-desktop': 'claude-code', codex: 'codex', chatgpt: 'codex', opencode: 'opencode', t3: 't3-code' };
+const LABEL = { 'claude-code': 'Claude Code', 'claude-desktop': 'Claude Desktop', codex: 'Codex', 'chatgpt-desktop': 'ChatGPT desktop', opencode: 'OpenCode', 't3-code': 'T3 Code', cursor: 'Cursor' };
 const SHOWN = 5;
 
 /** The board level of the team this key belongs to, from GET /api/me; `off` when it cannot tell. */
@@ -97,7 +97,8 @@ async function call(baseUrl, key, method, pathname, body, { fetchImpl = globalTh
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    // The router says it when this team has no Board; every other refusal is no answer.
+    if (!res.ok) return res.status === 403 && (await res.json())?.error?.code === 'board_off' ? { off: true } : null;
     const answer = cleanRouterText(await res.json());
     return answer && typeof answer === 'object' ? answer : null;
   } catch {
@@ -108,10 +109,12 @@ async function call(baseUrl, key, method, pathname, body, { fetchImpl = globalTh
 /** Open this session's card. Returns `{ id, others }`, or null when the board did not answer. Never throws. */
 export async function openCard({ baseUrl, key, agent, repo, branch, launch = null, git = null, fetchImpl, body = null }) {
   const answer = await call(baseUrl, key, 'POST', '/api/board', body || { agent: HARNESS[agent] || agent, repo, branch, ...(launch ? { launch } : {}), ...(git ? { git } : {}) }, fetchImpl ? { fetchImpl } : {});
+  if (body?.private && answer?.off === true) return { off: true };
   const id = answer && answer.entry && typeof answer.entry.id === 'string' ? answer.entry.id : null;
   // No card: the folder is not one of the team's repositories and its person did not say yet.
   if (!id && answer && answer.ask && typeof answer.ask === 'object') return { id: null, asked: typeof answer.ask.id === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(answer.ask.id) ? answer.ask.id : true, others: [] };
   if (!id || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return null;
+  if (body?.private) return { id, agent: answer.entry.agent, state: answer.entry.state };
   return { id, others: Array.isArray(answer.others) ? answer.others : [] };
 }
 
@@ -240,9 +243,16 @@ function tell(launch, agent, text) {
  * a word, taken away when the agent exits. When the router cannot be told, the session does
  * not start: it would be read after all.
  */
-export async function offBoard(launch, { agent, baseUrl, key, fetchImpl }) {
+export async function offBoard(launch, { agent, baseUrl, key, fetchImpl, verify, err }) {
   const marker = await openCard({ baseUrl, key, fetchImpl, body: { agent: HARNESS[agent] || agent, private: true } });
+  // No Board, so nothing reads this session.
+  if (marker?.off) return launch;
+  if (verify && (marker?.agent !== agent || marker.state !== 'private')) {
+    if (marker?.id) await closeCard({ baseUrl, key, id: marker.id, fetchImpl });
+    throw new UserError(`Cannot start with --private. The router did not confirm that ${agent} will be kept off the team board.`);
+  }
   if (!marker) throw new UserError('This session could not be kept off the team board: the router did not answer. Try again, or start without --private.');
+  err.write('hyai code: private: this session is not on the team board.\n');
   const before = launch.cleanup;
   let closing = null;
   return {
@@ -260,6 +270,7 @@ export async function offBoard(launch, { agent, baseUrl, key, fetchImpl }) {
  * card when the agent is gone. The launch itself is not changed. Returns the launch to run.
  */
 export async function onBoard(launch, { agent, baseUrl, key, telemetry = null, err, fetchImpl, gitImpl, cwd, ownLogin = false, input = null }) {
+  if (launch.multiFolder) return launch;
   const where = repoOf(cwd, gitImpl);
   if (!where) return launch;
   const open = () => openCard({ baseUrl, key, agent, repo: where.repo, branch: where.branch, launch: telemetry && telemetry.launchId, git: gitFacts(cwd, gitImpl), fetchImpl });

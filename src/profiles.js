@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { configDir } from './paths.js';
-import { routerRoot } from './routers.js';
-import { DEFAULT_BASE_URL, readFile, writeFile } from './settings.js';
-import { deleteKey, parkInKeychain, parkedInKeychain, resolveKey, storeKey, unparkFromKeychain } from './keystore.js';
+import { mismatch, routerRoot } from './routers.js';
+import { checkLock, DEFAULT_BASE_URL, loadSettings, normaliseBaseUrl, ORGANISATION, readFile, writeFile } from './settings.js';
+import { deleteKey, fingerprint, parkInKeychain, parkedInKeychain, resolveKey, storeKey, unparkFromKeychain } from './keystore.js';
 import { UserError } from './errors.js';
 
 // Sign-ins on this machine, one per router and team ("profiles"). The active one is what every
@@ -51,7 +52,7 @@ function slotKey(env) {
 /** Writes the router address of the active sign-in. The HostYourAI default is not written down. */
 export function storeBaseUrl(baseUrl, env) {
   const data = readFile(env);
-  if (baseUrl === DEFAULT_BASE_URL) delete data.base_url;
+  if (baseUrl === DEFAULT_BASE_URL && !env[ORGANISATION]?.values.base_url) delete data.base_url;
   else data.base_url = baseUrl;
   writeFile(data, env);
 }
@@ -60,18 +61,60 @@ export function storeBaseUrl(baseUrl, env) {
  * The active sign-in's name. An install from before profiles has a key and an address but no
  * profiles.json: that is the active sign-in, named after its router.
  */
-function activeIn(data, env) {
+function activeIn(data, env, key) {
   if (data.active) return data.active;
-  if (!slotKey(env)) return null;
+  // After logout there may be parked profiles and a stale key in another backend.
+  if (Object.keys(data.profiles).length || (!key && !slotKey(env))) return null;
   const base = readFile(env).base_url || DEFAULT_BASE_URL;
   const name = profileName(base, null);
   data.profiles[name] = data.profiles[name] || { base_url: base };
   return name;
 }
 
+// The one point where a stored key is paired with its destination. Profile
+// selection alone cannot tell which key the current storage backend returned.
+export function keyForRouter(baseUrl, env) {
+  const found = resolveKey(env);
+  if (found?.source === 'env') return found;
+  const wrong = () => new UserError(`The stored key does not match. Nothing was sent. Run hyai login --router ${baseUrl}`);
+  if (env[ORGANISATION]?.hideSlot) throw wrong();
+  if (!found) return null;
+
+  const data = read(env);
+  const name = activeIn(data, env, found.key);
+  const profile = data.profiles[name];
+  const hash = fingerprint(found.key);
+  // Compared without a slash at the end: an address typed by hand can carry one.
+  if (!profile || normaliseBaseUrl(profile.base_url) !== baseUrl || (profile.fingerprint !== undefined && profile.fingerprint !== hash)) throw wrong();
+  checkProfile(env, profile);
+  // An older sign-in is upgraded only at its recorded address. A key of
+  // the wrong kind still gets the existing, more specific diagnostic.
+  if (profile.fingerprint === undefined && !mismatch(found.key, baseUrl)) {
+    if (Object.values(data.profiles).some((p) => p.fingerprint === hash && p.base_url !== baseUrl)) throw wrong();
+    // Another terminal may have signed in since we read the profile.
+    const latest = read(env);
+    if (!data.active) {
+      if (latest.active || activeIn(latest, env, found.key) !== name) return found;
+      latest.active = name;
+    }
+    if (!isDeepStrictEqual(latest.profiles[name], profile)) return found;
+    latest.profiles[name].fingerprint = hash;
+    try {
+      write(latest, env);
+    } catch (err) {
+      // Reading a matching sign-in still works in a read-only folder.
+      if (!['EACCES', 'EPERM', 'EROFS'].includes(err.code)) throw err;
+    }
+  }
+  return found;
+}
+
 function park(data, name, env) {
   const key = slotKey(env);
   if (!key) return;
+  // An interrupted switch can leave the next key in the slot.
+  const expected = data.profiles[name]?.fingerprint;
+  if (expected !== undefined && expected !== fingerprint(key)) return;
   if (parkInKeychain(name, key, env)) delete data.keys[name];
   else data.keys[name] = key;
 }
@@ -93,12 +136,46 @@ function emptySlot(data, env) {
   if (slotKey(env)) throw new UserError('The current key could not be removed (is the keychain locked?). Nothing was switched.');
 }
 
+function matchesTeam(profile, team) {
+  return profile.team === team || profile.team_id === team;
+}
+
+function checkProfile(env, profile) {
+  checkLock(env, 'base_url', profile.base_url);
+  if (!matchesTeam(profile, env[ORGANISATION]?.values.team)) checkLock(env, 'team', profile.team);
+}
+
+/** A policy can change the destination without a login. Never pair that URL
+ * with the previous router's key, even if the two keys have the same prefix. */
+export function selectOrganisationProfile(env, activate) {
+  const policy = env[ORGANISATION];
+  const routerLock = policy.locked.includes('base_url');
+  const teamLock = policy.locked.includes('team');
+  if (!policy.problem && !policy.values.base_url && !teamLock) return;
+  const data = read(env);
+  const active = activate ? activeIn(data, env) : data.active;
+  const current = data.profiles[active];
+  // A sign-in at the built-in address normally has no base_url in config.
+  if (!routerLock && current?.base_url === DEFAULT_BASE_URL && !readFile(env).base_url) {
+    policy.profileBase = DEFAULT_BASE_URL;
+  }
+  if (!activate) return;
+  const settings = loadSettings(env);
+  const fits = (p) => normaliseBaseUrl(p.base_url) === settings.base_url && (!teamLock || matchesTeam(p, settings.team));
+  if (current && fits(current)) return;
+  const choices = Object.keys(data.profiles).filter((name) => fits(data.profiles[name]));
+  const next = choices.find((name) => matchesTeam(data.profiles[name], settings.team)) || choices[0];
+  if (next && (routerLock || teamLock)) useProfile(next, env);
+  else if (active) policy.hideSlot = true;
+}
+
 /**
  * Makes room for a new sign-in before its key is stored: the active one is parked, the slot is
  * emptied and the new router address written first, so a key is never left next to the address
  * of another router, even when hyai stops half way. The caller then stores the key.
  */
-export function prepareSignIn(name, meta, env) {
+export function prepareSignIn(name, meta, key, env) {
+  checkProfile(env, meta);
   const data = read(env);
   const current = activeIn(data, env);
   if (current && current !== name) park(data, current, env);
@@ -106,7 +183,12 @@ export function prepareSignIn(name, meta, env) {
   storeBaseUrl(meta.base_url, env);
   unpark(data, name, env);
   // A new sign-in goes to the end of the list; signing in again keeps its place.
-  data.profiles[name] = { ...meta };
+  if (env[ORGANISATION]) {
+    env[ORGANISATION].hideSlot = false;
+    delete env[ORGANISATION].profileBase;
+  }
+  data.profiles[name] = { ...meta, fingerprint: fingerprint(key) };
+  if (!env[ORGANISATION]) delete data.profiles[name].team_id;
   data.active = name;
   write(data, env);
 }
@@ -114,7 +196,7 @@ export function prepareSignIn(name, meta, env) {
 /** Every sign-in, numbered in the order they were made: [{ n, name, active, ...meta }]. */
 export function listProfiles(env = process.env) {
   const data = read(env);
-  const active = activeIn(data, env);
+  const active = env[ORGANISATION]?.hideSlot ? null : activeIn(data, env);
   return Object.entries(data.profiles).map(([name, meta], i) => ({ n: i + 1, name, active: name === active, ...meta }));
 }
 
@@ -125,6 +207,7 @@ export function useProfile(which, env = process.env) {
   const all = Object.keys(data.profiles);
   const name = /^\d+$/.test(which) ? all[Number(which) - 1] : all.find((n) => n === which);
   if (!name) throw new UserError(`No sign-in named "${which}". Signed in: ${all.length ? all.map((n, i) => `${i + 1}. ${n}`).join(', ') : 'none'}.`);
+  checkProfile(env, data.profiles[name]);
   if (name === current && slotKey(env)) return { name, ...data.profiles[name] };
   const key = parked(data, name, env);
   if (!key) throw new UserError(`The key of "${name}" is no longer stored here. Sign in again: hyai login --router ${data.profiles[name].base_url}`);

@@ -1,5 +1,5 @@
 import { loadSettings } from '../settings.js';
-import { requireKey, assertKeyFits } from '../session.js';
+import { readSignIn } from '../session.js';
 import { OWN, routerKind } from '../routers.js';
 import { UserError } from '../errors.js';
 
@@ -35,8 +35,7 @@ export async function mcp(args, { env = process.env, out = process.stdout } = {}
   }
   let key = KEY_PLACEHOLDER;
   if (args.includes('--key')) {
-    key = requireKey(env).key;
-    assertKeyFits(key, settings, env);
+    key = readSignIn(env, settings).key;
   }
   const url = mcpUrl(settings.base_url);
   const block = JSON.stringify(mcpServersBlock(url, key), null, 2);

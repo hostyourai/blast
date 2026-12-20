@@ -365,12 +365,15 @@ function pick(env, names) {
  */
 export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = [], env = process.env, cacheDir, dataDir, telemetry = null, modes, plan = null, teamModels = [], launchToken = null, findAgent = (a, e) => a.findBinary(e), readBundled = undefined, mcp = null, payPerToken = false, seatModels = [], hint = null }) {
   const notes = [];
+  const onSeat = Boolean(plan && telemetry && telemetry.session);
+  const { home, own } = t3Home({ env, args, dataDir });
+  const settings = home && path.join(home, 'userdata', 'settings.json');
+  const current = settings && (own || onSeat) ? readJson(settings) : {};
+  const saved = ownCodexArgs(current);
   // On a seat the person's own Codex launch arguments are read before anything is written: one
   // that would take Codex off the seat stops the launch (seatArgsProblem).
-  if (plan && telemetry && telemetry.session) {
+  if (onSeat) {
     // A data directory the person named is read too (second read of 18 Dec 2026), never written.
-    const where = t3Home({ env, args, dataDir });
-    const saved = where.home ? ownCodexArgs(readJson(path.join(where.home, 'userdata', 'settings.json'))) : '';
     const problem = seatArgsProblem([['T3 Code\'s Codex launch arguments', saved], ['T3CODE_CODEX_LAUNCH_ARGS', env.T3CODE_CODEX_LAUNCH_ARGS || '']], seatModels);
     if (problem) throw new UserError(`${problem}${hint ? ` ${hint}` : ''}`);
   }
@@ -396,13 +399,16 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
 
   // Codex: the same -c overrides as `hyai run codex`, as T3's launch arguments.
   const codexBin = findAgent(codex, agentEnv);
-  let codexArgs;
+  // The last -c wins. Check the same arguments T3 will pass to Codex.
+  const extra = [own && saved, (env.T3CODE_CODEX_LAUNCH_ARGS || '').trim()].filter(Boolean).join(' ');
+  let launchArgs;
   if (modes.codex === 'seat') {
-    codexArgs = codex.prepareSeatLaunch({ bin: codexBin || 'codex', baseUrl, key, env: agentEnv, telemetry, models: codexBin ? rows : [], cacheDir: ownCache, keepModel: true, mcp, ...(readBundled ? { readBundled } : {}) }).args;
+    const launch = codex.prepareSeatLaunch({ bin: codexBin || 'codex', baseUrl, key, args: splitArgs(extra), env: agentEnv, telemetry, models: codexBin ? rows : [], cacheDir: ownCache, keepModel: true, mcp, ...(readBundled ? { readBundled } : {}) });
+    launchArgs = joinArgs(launch.args);
   } else {
     const config = codex.buildConfig({ baseUrl, models: plan.models, autopilot: plan.autopilot, model: plan.main.id });
     const launch = codex.prepareLaunch({ bin: codexBin || 'codex', config, key, env: agentEnv, cacheDir: codexBin ? ownCache : null, telemetry, mcp, ...(readBundled ? { readBundled } : {}) });
-    codexArgs = launch.args;
+    launchArgs = [joinArgs(launch.args), extra].filter(Boolean).join(' ');
   }
 
   // OpenCode only runs on the router's models; without a usable model it keeps its own setup.
@@ -429,7 +435,6 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
   // Without it Pi gets no router key in this launch at all.
   let piEnv = {};
   let piOffDir = null;
-  const onSeat = Boolean(plan && telemetry && telemetry.session);
   const piOff = onSeat && !payPerToken;
   const piFound = plan ? findAgent(pi, agentEnv) : null;
   const piBin = piOff ? null : piFound;
@@ -455,16 +460,10 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
   }
 
   // T3's data directory: hyai's own unless the user named one; only hyai's own is written to.
-  const { home, own } = t3Home({ env, args, dataDir });
-  let configFile = null;
-  let userCodexArgs = '';
   let hiddenCount = 0;
   if (own) {
     const userdata = path.join(home, 'userdata');
     fs.mkdirSync(userdata, { recursive: true, mode: 0o700 });
-    configFile = path.join(userdata, 'settings.json');
-    const current = readJson(configFile);
-    userCodexArgs = ownCodexArgs(current);
     // What hyai hid at the last launch, so a switch to the own login shows those models again.
     const hiddenFile = path.join(userdata, 'hyai-hidden-models.json');
     const hiddenBefore = readJson(hiddenFile);
@@ -476,14 +475,12 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
     const merged = mergeSettings(current, options);
     const { ours } = hiddenPlan(current.providerModelPreferences, { modes, rows: customModels(models, autopilot), builtIn, hiddenBefore });
     hiddenCount = Object.values(ours).reduce((n, list) => n + list.length, 0);
-    fs.writeFileSync(configFile, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+    fs.writeFileSync(settings, `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
     fs.writeFileSync(hiddenFile, `${JSON.stringify(ours, null, 2)}\n`, { mode: 0o600 });
   } else {
     notes.push(`T3 runs on the data directory you named (${home || '--base-dir'}); hyai leaves its settings alone, so add the router's models there under Settings, Providers, Models.`);
   }
 
-  // The user's own launch arguments come after ours, so their -c has the last word.
-  const launchArgs = [joinArgs(codexArgs), userCodexArgs, (env.T3CODE_CODEX_LAUNCH_ARGS || '').trim()].filter(Boolean).join(' ');
   if (!codexBin) notes.push('Codex is not on this machine; to use it in T3, install it (npm install -g @openai/codex) and start again.');
   if (onSeat && piBin) notes.push('Pi inside T3 does not run on your Blast seat (its settings outlive this session): its models are pay as you go. Pi on your seat: hyai run pi');
   if (piOff && piFound) notes.push('Pi inside T3 is off in this session: it cannot carry your Blast seat (its settings outlive this session), so it would run pay as you go. Pi on your seat: hyai run pi. Pi inside T3, pay as you go: hyai run t3 --pay-as-you-go');
@@ -505,7 +502,7 @@ export function prepareCompositeLaunch({ bin, baseUrl, kind = null, key, args = 
       ...(ownT3Telemetry(env) ? {} : { T3CODE_OTEL_SDK_DISABLED: 'true' }),
       ...(own ? { T3CODE_HOME: home } : {}),
     },
-    configFile,
+    configFile: own ? settings : null,
     notes,
     // The empty Pi directory goes with the session.
     ...(piOffDir ? { cleanup: () => fs.rmSync(piOffDir, { recursive: true, force: true }) } : {}),

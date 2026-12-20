@@ -49,8 +49,10 @@ test('blast help: the one command first, the browser sign-in, every agent, a key
   assert.match(lines.slice(advanced).join('\n'), /--pay-as-you-go: every model, from your credits, not your seat\./);
   // Your own Claude login next to the seat is an opt-in (18 Dec 2026), said where the way around the seat is.
   assert.match(lines.slice(advanced).join('\n'), /^ {2}BLAST_OWN_LOGIN=1 blast run claude: your own Claude login next to your seat\.$/m);
-  // One column for every row, the column of hyai's page.
-  const rows = lines.filter((l) => /^ {2}blast/.test(l));
+  // One column for every row, the column of hyai's page. A longer command runs past it, as there.
+  const long = lines.filter((l) => /^ {2}blast run claude-desktop {2}\S/.test(l));
+  assert.equal(long.length, 1);
+  const rows = lines.filter((l) => /^ {2}blast/.test(l) && !long.includes(l));
   assert.ok(rows.length > 10);
   for (const row of rows) assert.match(row, /^ {2}\S.{0,20}\S? {2,}\S/, row);
   assert.ok(rows.every((row) => row.search(/(?<=\S) {2,}\S/) <= 22 && /^.{24}\S/.test(row) && row[23] === ' '), rows.join('\n'));

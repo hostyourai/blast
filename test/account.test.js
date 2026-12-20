@@ -8,6 +8,7 @@ import { whoami } from '../src/commands/whoami.js';
 import { doctor } from '../src/commands/doctor.js';
 import { parse } from '../src/cli.js';
 import { storeKey } from '../src/keystore.js';
+import { setSetting } from '../src/settings.js';
 import { FAKE_KEY, cleanup, mockRouter, sink, tempEnv } from './helpers.js';
 
 const OWN_KEY = 'hyr-REPLACE_ME_PLACEHOLDER';
@@ -40,6 +41,7 @@ test('fetchAccount: a team key on an own router gives account, team, role, route
     assert.deepEqual(a, {
       user: 'Ada Lovelace',
       team: 'Frontend Engineering',
+      team_id: 'team_1',
       role: 'owner',
       route: 'Frontend Engineering models',
       eu_only: true,
@@ -94,6 +96,7 @@ test('hyai config shows the team from the router above the local settings', asyn
   const router = await mockRouter({ prefix: '/v1', acceptKey: OWN_KEY, me: TEAM_ME });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     const out = sink();
     assert.equal(await config([], { env, out, fetchImpl: localOnly }), 0);
@@ -113,6 +116,7 @@ test('hyai config marks a model the router does not serve and says what starts i
   const router = await mockRouter({ prefix: '/v1', acceptKey: OWN_KEY, me: TEAM_ME });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     await config(['set', 'model', 'acme/retired-model'], { env, out: sink() });
     const out = sink();
@@ -149,6 +153,7 @@ test('hyai whoami prints the router facts, and fails plainly when the router can
   const router = await mockRouter({ prefix: '/v1', acceptKey: OWN_KEY, me: TEAM_ME });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     const out = sink();
     assert.equal(await whoami([], { env, out, fetchImpl: localOnly }), 0);
@@ -197,6 +202,7 @@ test('hyai doctor names the team of the key', async () => {
   const router = await mockRouter({ prefix: '/v1', acceptKey: OWN_KEY, me: TEAM_ME });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
+    setSetting('base_url', router.baseUrl, env);
     storeKey(OWN_KEY, env);
     env.HYAI_AGENT_BIN = fakeAgent(env);
     const out = sink();

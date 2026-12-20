@@ -1,9 +1,8 @@
-import { loadSettings } from '../settings.js';
-import { resolveKey } from '../keystore.js';
+import { loadSettings, reportOrganisation } from '../settings.js';
 import { OWN, mismatch, routerKind } from '../routers.js';
 import { fetchAccount, describeAccount } from '../account.js';
 import { managedReport, readManaged as readManagedFile } from '../managed-settings.js';
-import { listProfiles } from '../profiles.js';
+import { keyForRouter, listProfiles } from '../profiles.js';
 import { describeSeats, fetchSeats } from '../blast.js';
 
 /** The sign-ins on this machine, numbered for hyai login --use, when there is more than one. */
@@ -19,7 +18,14 @@ function profileLines(out, env) {
 /** `hyai whoami`: the account, team, route and key the router puts this computer in. */
 export async function whoami(_args, { env = process.env, out = process.stdout, fetchImpl, readManaged = readManagedFile } = {}) {
   const settings = loadSettings(env);
-  const found = resolveKey(env);
+  reportOrganisation(env, (line) => out.write(`${line}\n`));
+  let found;
+  try {
+    found = keyForRouter(settings.base_url, env);
+  } catch (e) {
+    out.write(`${e.message}\n`);
+    return 1;
+  }
   if (!found) {
     out.write('Not signed in: hyai login\n');
     profileLines(out, env);

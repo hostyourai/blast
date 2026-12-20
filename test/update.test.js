@@ -283,6 +283,49 @@ test('hyai update: hyai in the installer\'s own folder (~/.hyai) is replaced fro
   }
 });
 
+// 19 Dec 2026: Blast's own installer puts a `blast` in the same folder npm puts its names in.
+// npm then refuses the whole package (EEXIST), so hyai could never be updated beside it.
+test('hyai update: a blast that another installer put next to hyai stays, and hyai is updated without npm', { skip: process.platform === 'win32' }, async () => {
+  const env = tempEnv();
+  try {
+    const { globalRoot, root } = globalInstall(env);
+    fs.mkdirSync(path.join(root, 'bin'));
+    fs.writeFileSync(path.join(root, 'bin', 'hyai.js'), 'old');
+    fs.writeFileSync(path.join(root, 'bin', 'blast.js'), 'old');
+    const bin = path.join(env.HOME, 'global', 'bin');
+    const theirs = path.join(env.HOME, '.blast', 'bin', 'blast');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(path.dirname(theirs), { recursive: true });
+    fs.writeFileSync(theirs, 'their own blast');
+    fs.symlinkSync('../lib/node_modules/@hostyourai/code/bin/hyai.js', path.join(bin, 'hyai'));
+    const { body, sha256 } = packedRelease(env);
+    const run = async () => {
+      const { calls, npm } = fakeNpm(globalRoot);
+      const out = sink();
+      await update([], { env, out, fetchImpl: fakeFetch(release({ sha256 }), body).fetchImpl, npm, root });
+      assert.match(out.text(), /Updated hyai .* to 99\.0\.0/);
+      return calls.some((c) => c[0] === 'install');
+    };
+    for (const put of [() => fs.symlinkSync(theirs, path.join(bin, 'blast')), () => fs.copyFileSync(theirs, path.join(bin, 'blast')), () => fs.symlinkSync('/nowhere/blast', path.join(bin, 'blast'))]) {
+      fs.rmSync(path.join(bin, 'blast'), { force: true });
+      put();
+      const before = fs.lstatSync(path.join(bin, 'blast')).ino;
+      assert.equal(await run(), false, 'npm would refuse the package');
+      assert.equal(fs.readFileSync(path.join(bin, 'hyai'), 'utf8'), "console.log('99.0.0');\n", 'hyai itself is the new one');
+      assert.ok(fs.statSync(path.join(bin, 'hyai')).mode & 0o100, 'and can be started');
+      assert.equal(fs.lstatSync(path.join(bin, 'blast')).ino, before, 'their blast is not touched');
+    }
+    assert.equal(fs.readFileSync(theirs, 'utf8'), 'their own blast');
+    // npm's own second name, or none yet: npm does it, as before.
+    fs.rmSync(path.join(bin, 'blast'));
+    assert.equal(await run(), true);
+    fs.symlinkSync('../lib/node_modules/@hostyourai/code/bin/blast.js', path.join(bin, 'blast'));
+    assert.equal(await run(), true);
+  } finally {
+    cleanup(env);
+  }
+});
+
 // hyai's second name, blast (14 Dec 2026): the installer writes a launcher per name. An update
 // that brings bin/blast.js gives an older install the second launcher, on the same Node.
 test('hyai update in ~/.hyai: a release that brings the second name gets its launcher next to hyai, on the same Node', async () => {

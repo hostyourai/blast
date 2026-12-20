@@ -362,6 +362,24 @@ export function replaceOwnInstall(file, root) {
 }
 
 /**
+ * True when npm's global bin folder holds a `blast` that is not the one of the hyai in `root`:
+ * Blast's own installer links one there (19 Dec 2026). npm refuses a package as a whole over one
+ * taken name (EEXIST, and --no-bin-links does not help), so hyai then replaces its own folder,
+ * which its own name already points at. Not on Windows, where npm writes its names differently.
+ */
+export function blastNameTaken(root, globalRoot, { platform = process.platform } = {}) {
+  if (platform === 'win32') return false;
+  const name = path.join(globalRoot, '..', '..', 'bin', 'blast');
+  try {
+    if (!fs.lstatSync(name).isSymbolicLink()) return true;
+  } catch {
+    return false;
+  }
+  const target = path.resolve(fs.realpathSync(path.dirname(name)), fs.readlinkSync(name));
+  return target !== path.join(fs.realpathSync(root), 'bin', 'blast.js');
+}
+
+/**
  * True when `root` sits in npm's global folder: only then can hyai update
  * itself with npm install -g. A checkout or another package manager cannot.
  */

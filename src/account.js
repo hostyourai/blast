@@ -22,15 +22,22 @@ export async function fetchAccount(baseUrl, key, { fetchImpl = globalThis.fetch,
     });
     if (!res.ok) return null;
     const body = cleanRouterText(await res.json());
-    if (!body || typeof body !== 'object' || !body.user) return null;
+    if (!body || typeof body !== 'object') return null;
     const keys = Array.isArray(body.keys) ? body.keys : [];
     const teams = Array.isArray(body.teams) ? body.teams : [];
+    // A service account has no person and reports only its own team.
+    if (!body.user) {
+      const team = body.user === null && teams.length === 1 ? teams[0] : null;
+      if (typeof team?.name !== 'string' || typeof team.id !== 'string') return null;
+      return { user: null, team: team.name, team_id: team.id, role: null, route: null, eu_only: false, key: null };
+    }
     const own = keys.length === 1 ? keys[0] : null;
     const teamName = own && own.access && typeof own.access.team === 'string' ? own.access.team : null;
     const team = teamName ? teams.find((t) => t && t.name === teamName) || { name: teamName } : null;
     return {
       user: typeof body.user.name === 'string' ? body.user.name : null,
       team: team ? team.name : null,
+      team_id: typeof team?.id === 'string' ? team.id : null,
       role: team && typeof team.role === 'string' ? team.role : null,
       route: team && typeof team.router === 'string' ? team.router : null,
       eu_only: Boolean(team && team.eu_only),
