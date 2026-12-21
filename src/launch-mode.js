@@ -61,7 +61,8 @@ export function chooseLaunch({ agent, seatCapable, kind, access, signedIn = null
     case 'open':
       // No route (a model list, or no router) and the team's Own subscription switch is on.
       if (signedIn === false) return notSignedIn('your team');
-      return { mode: 'seat', note: `your team allows ${n.agent} on ${n.own}, so it starts there.` };
+      // Said so that it reads in one go (21 Dec 2026): which account runs, and that it pays.
+      return { mode: 'seat', note: `${n.agent} starts on ${n.own}, which your team allows here; that account pays for it.` };
     default:
       return { mode: 'router', note: `could not read the route from the router, so ${n.agent} runs on the team's models.` };
   }

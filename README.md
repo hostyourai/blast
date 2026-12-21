@@ -229,7 +229,8 @@ Nothing runs as root and it never uses sudo. What it does, in order:
    `conf.d/blast.fish`), once. Open a new terminal afterwards.
 
 Running it again repairs an install and brings it to the version in the
-script. Read the script first if you like: it is short.
+script, and to the Node it pins: an older Node of its own is replaced and
+removed. Read the script first if you like: it is short.
 
 | Setting | What it does |
 |---|---|
@@ -451,6 +452,32 @@ A relay on `127.0.0.1` sends each request to one of the two: your Claude login
 never goes to HostYourAI, and your HostYourAI key never goes to Anthropic. It
 only takes connections from your own user that carry the session's relay
 header. Without `BLAST_OWN_LOGIN=1` the session is on the seat only.
+
+### Your Blast seat and your team's router
+
+blast shares its sign-ins with hyai (`blast whoami` lists them). When the
+active one is a router of your own company (signed in with `hyai login
+--router ...`) and you are also signed in at HostYourAI with a Blast seat,
+`blast` starts on the seat. The team's router stays the active sign-in, so
+`hyai` keeps using it. Every start says in one line which of the two runs and
+why, for example:
+
+```
+On your Blast Pro seat (Kimi K3) at HostYourAI, not on your team's router at acme.route.hostyourai.com. There instead: blast run claude --team-router
+```
+
+| What | `blast` starts on |
+|---|---|
+| a seat at HostYourAI, the team's router active | the seat |
+| the same, with `--team-router` | the team's router, as before |
+| `HYAI_BASE_URL` or `HYAI_API_KEY` in your shell, or IT's settings, name the team's router | the team's router, and the line says which one decides |
+| no sign-in at HostYourAI on this machine | the team's router; `blast login` signs you in at HostYourAI |
+| a sign-in at HostYourAI without a seat | the team's router |
+
+On the team's router your team's rules apply as before (see "Your own Claude or
+ChatGPT login on a team router"). When HostYourAI does not answer about your
+seat, nothing starts: try again, or start on the team's router on purpose with
+`--team-router`.
 
 <!-- blast-unlimited -->
 ## Pay as you go
@@ -805,7 +832,9 @@ On a team router, Claude Code and Codex can run two ways: on the router's own
 models (your router key pays), or on your OWN login (a Claude subscription or
 Anthropic key, a ChatGPT sign-in or OpenAI key; the vendor bills you) with the
 router in between. Your team's route decides; there is no question and no
-flag.
+flag. With a Blast seat at HostYourAI as well, `blast` starts on the seat and
+reaches the team's router with `--team-router` (see "Your Blast seat and your
+team's router").
 
 | Where your key works | `blast run claude` / `blast run codex` |
 |---|---|
@@ -1287,7 +1316,9 @@ checks the script whole: it must be the Blast installer made for that same
 address, its SHA-256 must match the `install.sh.sha256` published next to it,
 and it must name the version it installs. The installer then checks the
 package against its own `.sha256`, as on the first install. A redirect is never
-followed. When any check fails, nothing runs.
+followed. When any check fails, nothing runs. An installer of the version you
+have that pins a newer Node runs too: blast moves to that Node without waiting
+for its own next version (since 0.35.1, for Node security releases).
 
 In an install made by hand with npm, `blast update` reads
 https://hostyourai.com/cli/latest.json (also when you use a router of your

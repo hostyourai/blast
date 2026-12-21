@@ -197,7 +197,7 @@ function resetText(allowance, { timeZone } = {}) {
   return `${parts.weekday} ${parts.day} ${parts.month} ${parts.hour}:${parts.minute}`;
 }
 
-function tierName(seat) {
+export function tierName(seat) {
   const t = seat && seat.tier;
   if (typeof t === 'string' && t) return t;
   if (t && typeof t === 'object') return (typeof t.name === 'string' && t.name) || (typeof t.id === 'string' && t.id) || null;

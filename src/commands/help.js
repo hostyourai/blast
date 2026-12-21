@@ -108,9 +108,11 @@ function blastSections() {
       ['blast link off', 'Fix my setup on the Blast page stops opening blast here'],
     ],
     // Pay as you go is the way around the seat, on purpose (17 Dec 2026): advanced, like a key.
-    // The own Claude login next to the seat is an opt-in too (18 Dec 2026).
+    // The own Claude login next to the seat is an opt-in too (18 Dec 2026), and so is the team
+    // router of a sign-in hyai uses when the seat comes first (21 Dec 2026, seat-first.js).
     notes: [
       'Add --pay-as-you-go: every model, from your credits, not your seat.',
+      'Add --team-router: your team\'s router (a hyai sign-in), not your seat.',
       'BLAST_OWN_LOGIN=1 blast run claude: your own Claude login next to your seat.',
     ] },
   ];

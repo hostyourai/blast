@@ -200,6 +200,31 @@ export function listProfiles(env = process.env) {
   return Object.entries(data.profiles).map(([name, meta], i) => ({ n: i + 1, name, active: name === active, ...meta }));
 }
 
+/**
+ * The sign-ins that are not the active one and whose key is still stored here, each with that key:
+ * [{ name, base_url, key, source: 'profile' }], in the order they were made. A parked key whose
+ * fingerprint is not the one recorded at sign-in is left out (never paired with an address it was
+ * not made for). Nothing is switched: the active sign-in stays what every other command uses.
+ */
+export function parkedSignIns(env = process.env) {
+  const data = read(env);
+  const active = env[ORGANISATION]?.hideSlot ? null : activeIn(data, env);
+  const found = [];
+  for (const [name, meta] of Object.entries(data.profiles)) {
+    if (name === active || !meta || typeof meta.base_url !== 'string') continue;
+    const key = parked(data, name, env);
+    if (!key || (meta.fingerprint !== undefined && meta.fingerprint !== fingerprint(key))) continue;
+    let base;
+    try {
+      base = normaliseBaseUrl(meta.base_url);
+    } catch {
+      continue;
+    }
+    found.push({ name, base_url: base, key, source: 'profile' });
+  }
+  return found;
+}
+
 /** Switches to another sign-in by number or name. Returns its entry. */
 export function useProfile(which, env = process.env) {
   const data = read(env);

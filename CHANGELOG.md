@@ -13,6 +13,25 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.35.1] - 2026-12-21
+
+### Security
+- The Blast installer brings Node 26.15.1, which fixes CVE-2026-143945, a critical
+  hole in `JSON.parse` in every Node 26 before it (nodejs.org, 17 Dec 2026).
+  Installs on the older Node get it with `blast update`, which also runs the
+  installer when only its Node is newer; the old Node is removed.
+
+### Changed
+- With a Blast seat, `blast` starts on the seat, also when the active sign-in is
+  your company's own router (from `hyai login --router ...`). That sign-in stays
+  the active one for `hyai`, and `blast --team-router` starts there on purpose.
+  `HYAI_BASE_URL` or `HYAI_API_KEY` in your shell, and IT's settings, still
+  decide.
+- Every `blast` start on a team router says in one line which of the two runs
+  and why, and how to get the other one.
+- On a team router that allows your own Claude or ChatGPT login, the start says
+  which account runs and that it pays, instead of "so it starts there".
+
 ## [0.35.0] - 2026-12-20
 
 ### Added

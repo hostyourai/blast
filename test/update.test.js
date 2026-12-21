@@ -582,10 +582,13 @@ test('the second name\'s launcher never replaces a file that is not hyai\'s, and
 // is checked whole against its SHA-256 before it runs, and says itself which version it brings.
 
 const BLAST_AT = 'https://hostyourai.com/cli/blast';
+// The Node the installer pins, and the one before it (CVE-2026-143945 in JSON.parse, fixed in 26.15.1).
+const PINNED_NODE = 'v26.15.1';
+const OLD_NODE = 'v26.13.1';
 const hash = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
-function blastInstaller(version = '99.0.0', origin = BLAST_AT) {
-  return `#!/bin/sh\n# The Blast installer\nset -eu\nBLAST_VERSION="${version}"\nNODE_VERSION="v26.13.1"\nBLAST_ORIGIN="${origin}"\necho installed\n`;
+function blastInstaller(version = '99.0.0', origin = BLAST_AT, node = PINNED_NODE) {
+  return `#!/bin/sh\n# The Blast installer\nset -eu\nBLAST_VERSION="${version}"\nNODE_VERSION="${node}"\nBLAST_ORIGIN="${origin}"\necho installed\n`;
 }
 
 /** Answers <at>/install.sh and its .sha256 (the right one unless `sha` is given) and records what was asked. */
@@ -664,7 +667,7 @@ test('blast update in a Blast install: on the installer\'s version nothing runs,
     const { root } = blastInstall(env);
     const same = fakeInstaller();
     const out = sink();
-    await update([], { env, out, fetchImpl: blastFetch(blastInstaller(VERSION)).fetchImpl, npm: fakeNpm('/x').npm, root, runScript: same.runScript });
+    await update([], { env, out, fetchImpl: blastFetch(blastInstaller(VERSION)).fetchImpl, npm: fakeNpm('/x').npm, root, runScript: same.runScript, nodeVersion: PINNED_NODE });
     assert.match(out.text(), new RegExp(`hyai ${VERSION.replace(/\./g, '\\.')} is the latest version`));
     assert.equal(same.runs.length, 0);
 
@@ -674,6 +677,39 @@ test('blast update in a Blast install: on the installer\'s version nothing runs,
     assert.match(told.text(), /hyai 99\.0\.0 is available/);
     assert.match(told.text(), /hyai update/);
     assert.equal(check.runs.length, 0);
+  } finally {
+    cleanup(env);
+  }
+});
+
+test('blast update in a Blast install: the same blast on another Node than the installer pins runs the installer, which brings that Node', async () => {
+  const env = tempEnv();
+  try {
+    const { root } = blastInstall(env);
+    // 0.35.0 as installed on 21 Dec 2026: blast on its own Node v26.13.1, which has the JSON.parse
+    // hole. The installer of the same blast version pins v26.15.1: an update that compares only the
+    // blast version would leave the old Node in place.
+    const told = sink();
+    const check = fakeInstaller();
+    assert.equal(await update(['--check'], { env, out: told, fetchImpl: blastFetch(blastInstaller(VERSION)).fetchImpl, npm: fakeNpm('/x').npm, root, runScript: check.runScript, nodeVersion: OLD_NODE }), 0);
+    assert.equal(check.runs.length, 0, '--check only reports');
+    assert.match(told.text(), /its own Node v26\.13\.1 is replaced by v26\.15\.1/);
+    assert.match(told.text(), /hyai update/);
+
+    const out = sink();
+    const { runs, runScript } = fakeInstaller();
+    assert.equal(await update([], { env, out, fetchImpl: blastFetch(blastInstaller(VERSION)).fetchImpl, npm: fakeNpm('/x').npm, root, runScript, nodeVersion: OLD_NODE }), 0);
+    assert.equal(runs.length, 1, 'the installer runs');
+    assert.match(runs[0].text, /NODE_VERSION="v26\.15\.1"/);
+    assert.match(out.text(), /Node v26\.15\.1/);
+    assert.ok(!/is the latest version/.test(out.text()), out.text());
+
+    // An installer that pins an older Node than the one running never takes it back.
+    const back = fakeInstaller();
+    const quiet = sink();
+    await update([], { env, out: quiet, fetchImpl: blastFetch(blastInstaller(VERSION, BLAST_AT, OLD_NODE)).fetchImpl, npm: fakeNpm('/x').npm, root, runScript: back.runScript, nodeVersion: PINNED_NODE });
+    assert.equal(back.runs.length, 0);
+    assert.match(quiet.text(), /is the latest version/);
   } finally {
     cleanup(env);
   }

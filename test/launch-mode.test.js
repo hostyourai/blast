@@ -21,7 +21,7 @@ test('a route with an Own subscription step starts on the own login and says the
 test('a team without a route with the switch on starts on the own login', () => {
   const r = pick({ access: route('open') });
   assert.equal(r.mode, 'seat');
-  assert.match(r.note, /your team allows Claude Code on your own Claude account, so it starts there/);
+  assert.match(r.note, /Claude Code starts on your own Claude account, which your team allows here; that account pays for it\./);
   assert.equal(pick({ access: route('open'), signedIn: false }).mode, 'router');
 });
 

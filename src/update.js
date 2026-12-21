@@ -241,8 +241,9 @@ const INSTALLER_TIMEOUT_MS = 15000;
 /**
  * The Blast installer of `origin`, checked whole: a shell script made for this same origin (its
  * BLAST_ORIGIN line), whose SHA-256 is the one in <origin>/install.sh.sha256, and which pins the
- * version it installs (BLAST_VERSION). Returns { text, version }, or null when the origin cannot
- * be reached. Throws when what it serves is not acceptable; then nothing may run.
+ * version it installs (BLAST_VERSION). Returns { text, version, node }, or null when the origin cannot
+ * be reached. Throws when what it serves is not acceptable; then nothing may run. `node` is the
+ * Node it pins (NODE_VERSION), or null.
  */
 export async function fetchBlastInstaller(origin, { fetchImpl = globalThis.fetch, timeoutMs = INSTALLER_TIMEOUT_MS } = {}) {
   const get = async (url) => {
@@ -262,12 +263,14 @@ export async function fetchBlastInstaller(origin, { fetchImpl = globalThis.fetch
   if (named.replace(/\/+$/, '') !== origin) throw new Error(`${origin}/install.sh is made for another address; nothing was run.`);
   const version = (text.match(/^BLAST_VERSION="([^"]*)"$/m) || [])[1];
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${origin}/install.sh says no version it installs; nothing was run.`);
+  // The Node it pins (blast runs on that Node of its own), or null when it names none.
+  const node = (text.match(/^NODE_VERSION="(v\d+\.\d+\.\d+)"$/m) || [])[1] || null;
   const sum = await get(`${origin}/install.sh.sha256`);
   if (!sum || !sum.ok) throw new Error(`${origin} has no install.sh.sha256, so its installer cannot be checked; nothing was run.`);
   const want = sum.text.trim().split(/\s+/)[0].toLowerCase();
   const got = crypto.createHash('sha256').update(text).digest('hex');
   if (want !== got) throw new Error(`${origin}/install.sh does not match its checksum; nothing was run.`);
-  return { text, version };
+  return { text, version, node };
 }
 
 /** Runs a downloaded installer with sh, its output on the terminal. Returns its exit status. */

@@ -47,6 +47,8 @@ test('blast help: the one command first, the browser sign-in, every agent, a key
   // Pay as you go is advanced too (17 Dec 2026): Blast is the seat, the flag is the way around it.
   assert.ok(lines.slice(0, advanced).every((l) => !/pay-as-you-go|pay as you go/i.test(l)), 'nothing above Advanced is pay as you go');
   assert.match(lines.slice(advanced).join('\n'), /--pay-as-you-go: every model, from your credits, not your seat\./);
+  // So is the team's router when the seat comes first (21 Dec 2026, seat-first.js).
+  assert.match(lines.slice(advanced).join('\n'), /^ {2}Add --team-router: your team's router \(a hyai sign-in\), not your seat\.$/m);
   // Your own Claude login next to the seat is an opt-in (18 Dec 2026), said where the way around the seat is.
   assert.match(lines.slice(advanced).join('\n'), /^ {2}BLAST_OWN_LOGIN=1 blast run claude: your own Claude login next to your seat\.$/m);
   // One column for every row, the column of hyai's page. A longer command runs past it, as there.

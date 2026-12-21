@@ -39,7 +39,7 @@ or the installer again: ${INSTALLER}
 
 Installed by the Blast installer (in ~/.blast), it runs that installer again: from
 https://hostyourai.com/cli/blast, checked against its SHA-256, which says the version it
-brings. By hand: ${BLAST_INSTALLER}
+brings and the Node it runs on. A newer Node alone is reason enough. By hand: ${BLAST_INSTALLER}
 `;
 
 export async function update(args, {
@@ -49,6 +49,8 @@ export async function update(args, {
   npm = runNpm,
   root = packageRoot(),
   runScript = runInstaller,
+  // The Node this copy runs on: in a Blast install, the Node of its own that the installer pinned.
+  nodeVersion = process.version,
 } = {}) {
   let check = false;
   for (const arg of args) {
@@ -59,7 +61,7 @@ export async function update(args, {
     } else throw new UserError(`Unknown option "${arg}".\n\n${UPDATE_HELP}`, 2);
   }
 
-  if (isBlastInstall(root, env)) return updateBlastInstall({ check, env, out, fetchImpl, runScript });
+  if (isBlastInstall(root, env)) return updateBlastInstall({ check, env, out, fetchImpl, runScript, nodeVersion });
 
   const baseUrl = announcedBaseUrl(loadSettings(env).base_url);
   const latest = await fetchLatest(baseUrl, fetchImpl ? { fetchImpl } : {});
@@ -159,9 +161,12 @@ export async function update(args, {
  * An install by the Blast installer (~/.blast, public/cli/blast/install.sh) is brought up to date
  * by that installer, as the first time: its own Node, the package from the same origin checked
  * against its .sha256, the launcher. The installer itself is checked whole before it runs, and
- * it pins the version it brings, so that is the version compared, not latest.json.
+ * it pins the version it brings, so that is the version compared, not latest.json. It also pins
+ * the Node it runs on: an installer of the same version with a newer Node (a Node security
+ * release, 21 Dec 2026: CVE-2026-143945 in JSON.parse) runs too, so that Node does not wait for
+ * the next release of hyai.
  */
-async function updateBlastInstall({ check, env, out, fetchImpl, runScript }) {
+async function updateBlastInstall({ check, env, out, fetchImpl, runScript, nodeVersion }) {
   const origin = blastOrigin(env);
   const byHand = `curl -fsSL ${origin}/install.sh | sh`;
   let installer;
@@ -173,7 +178,9 @@ async function updateBlastInstall({ check, env, out, fetchImpl, runScript }) {
   if (!installer) throw new UserError(`Could not reach ${origin} (this is ${VERSION}). Try again later, or by hand:\n  ${byHand}`);
 
   const order = compareVersions(installer.version, VERSION);
-  if (order === 0) {
+  const running = typeof nodeVersion === 'string' && /^v\d+\.\d+\.\d+$/.test(nodeVersion) ? nodeVersion : null;
+  const newNode = order === 0 && installer.node && running && compareVersions(installer.node.slice(1), running.slice(1)) > 0 ? installer.node : null;
+  if (order === 0 && !newNode) {
     out.write(`hyai ${VERSION} is the latest version.\n`);
     return 0;
   }
@@ -181,7 +188,8 @@ async function updateBlastInstall({ check, env, out, fetchImpl, runScript }) {
     out.write(`hyai ${VERSION} is newer than the latest release (${installer.version}); nothing to update.\n`);
     return 0;
   }
-  out.write(`hyai ${installer.version} is available, this is ${VERSION}.\nWhat changed: https://hostyourai.com/code/changelog\n`);
+  if (newNode) out.write(`A newer Node for hyai ${VERSION}: its own Node ${running} is replaced by ${newNode}, the one the installer pins now.\n`);
+  else out.write(`hyai ${installer.version} is available, this is ${VERSION}.\nWhat changed: https://hostyourai.com/code/changelog\n`);
   if (check) {
     out.write('Install it with: hyai update\n');
     return 0;
@@ -193,7 +201,7 @@ async function updateBlastInstall({ check, env, out, fetchImpl, runScript }) {
   let status;
   try {
     fs.writeFileSync(file, installer.text, { mode: 0o700 });
-    out.write(`Installing hyai ${installer.version} in ${home} (installer checked against its SHA-256)...\n`);
+    out.write(`Installing hyai ${installer.version}${newNode ? ` on Node ${newNode}` : ''} in ${home} (installer checked against its SHA-256)...\n`);
     // The release comes from the origin the installer was checked against; a local source or
     // package named in this shell never takes its place.
     const { BLAST_SOURCE: _source, BLAST_PACKAGE: _package, BLAST_INSTALL_ORIGIN: _origin, ...base } = env;
@@ -204,6 +212,6 @@ async function updateBlastInstall({ check, env, out, fetchImpl, runScript }) {
   if (status !== 0) {
     throw new UserError(`The installer did not finish${status === null ? '' : ` (exit ${status})`}; its output is above. By hand:\n  ${byHand}`);
   }
-  out.write(`Updated hyai ${VERSION} to ${installer.version}.\n`);
+  out.write(newNode ? `Updated hyai ${VERSION} to Node ${newNode}.\n` : `Updated hyai ${VERSION} to ${installer.version}.\n`);
   return 0;
 }

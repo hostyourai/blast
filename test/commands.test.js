@@ -534,7 +534,7 @@ test('a model list team with the own subscription switch on starts on the own lo
     const err = sink();
     assert.equal(await run(['claude'], { env, err, spawnImpl }), 0);
     assert.equal(calls[0].options.env.ANTHROPIC_AUTH_TOKEN, undefined, 'the own login');
-    assert.match(err.text(), /your team allows Claude Code on your own Claude account, so it starts there/);
+    assert.match(err.text(), /Claude Code starts on your own Claude account, which your team allows here; that account pays for it\./);
   } finally {
     cleanup(env);
     await router.close();
