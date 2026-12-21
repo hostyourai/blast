@@ -757,7 +757,7 @@ test('hyai code with a Blast seat and no model set: the session starts on the se
 test('hyai code with a Blast seat whose model the shared list does not offer: the session starts on the seat, where it could not start at all', async () => {
   // As seen on a test platform: nothing on the list is usable per token, and the seat's model is not on it.
   const rows = fixtureRows().filter((r) => r.available !== true);
-  const seat = { ...BLAST_SEAT, models: ['deepseek-ai/DeepSeek-V4.1-Flash-1017'] };
+  const seat = { ...BLAST_SEAT, models: ['deepseek-ai/DeepSeek-V4.1-Flash-1214'] };
   const env = tempEnv({ HYAI_API_KEY: FAKE_KEY });
   const none = await mockRouter({ rows });
   const router = await mockRouter({ rows, blast: { kind: 'payg', models: seat.models, seats: [seat] } });
@@ -769,9 +769,9 @@ test('hyai code with a Blast seat whose model the shared list does not offer: th
     const err = sink();
     assert.equal(await code([], { env: { ...env, HYAI_BASE_URL: router.baseUrl }, err, spawnImpl }), 0);
     const written = JSON.parse(fs.readFileSync(calls[0].options.env.OPENCODE_CONFIG, 'utf8'));
-    assert.equal(written.model, 'hostyourai/deepseek-ai/DeepSeek-V4.1-Flash-1017');
-    assert.deepEqual(Object.keys(written.provider.hostyourai.models), ['deepseek-ai/DeepSeek-V4.1-Flash-1017']);
-    assert.match(err.text(), /^hyai code: OpenCode on model deepseek-ai\/DeepSeek-V4\.1-Flash-1017 \(your Blast seat, prepaid\); 1 usable models? from the HostYourAI router\.$/m);
+    assert.equal(written.model, 'hostyourai/deepseek-ai/DeepSeek-V4.1-Flash-1214');
+    assert.deepEqual(Object.keys(written.provider.hostyourai.models), ['deepseek-ai/DeepSeek-V4.1-Flash-1214']);
+    assert.match(err.text(), /^hyai code: OpenCode on model deepseek-ai\/DeepSeek-V4\.1-Flash-1214 \(your Blast seat, prepaid\); 1 usable models? from the HostYourAI router\.$/m);
   } finally {
     cleanup(env);
     await none.close();
@@ -822,7 +822,7 @@ test('blast run and hyai run are one program: the same launch, named as it was t
 test('doctor, models and config tell the same story as a launch for a key with a Blast seat', async () => {
   // As seen on a test platform: nothing on the list is usable per token, and the seat's model is not on it.
   const rows = fixtureRows().filter((r) => r.available !== true);
-  const seat = { ...BLAST_SEAT, models: ['deepseek-ai/DeepSeek-V4.1-Flash-1017'] };
+  const seat = { ...BLAST_SEAT, models: ['deepseek-ai/DeepSeek-V4.1-Flash-1214'] };
   const router = await mockRouter({ rows, blast: { kind: 'payg', models: seat.models, seats: [seat] } });
   const env = tempEnv({ HYAI_BASE_URL: router.baseUrl });
   try {
@@ -833,12 +833,12 @@ test('doctor, models and config tell the same story as a launch for a key with a
     const checked = sink();
     assert.equal(await doctor([], { env, out: checked }), 0, checked.text());
     assert.ok(!/FAIL/.test(checked.text()), checked.text());
-    assert.match(checked.text(), /pass {2}1 usable models?, hyai code would start on deepseek-ai\/DeepSeek-V4\.1-Flash-1017 \(your Blast seat, prepaid\)/);
-    assert.match(checked.text(), /pass {2}Blast: seat \(DeepSeek Flash\): deepseek-ai\/DeepSeek-V4\.1-Flash-1017 runs on a seat in a coding session, prepaid/);
+    assert.match(checked.text(), /pass {2}1 usable models?, hyai code would start on deepseek-ai\/DeepSeek-V4\.1-Flash-1214 \(your Blast seat, prepaid\)/);
+    assert.match(checked.text(), /pass {2}Blast: seat \(DeepSeek Flash\): deepseek-ai\/DeepSeek-V4\.1-Flash-1214 runs on a seat in a coding session, prepaid/);
 
     const listed = sink();
     assert.equal(await models([], { env, out: listed }), 0);
-    assert.match(listed.text(), /^On your Blast seat, prepaid in a coding session \(hyai run <agent>\): deepseek-ai\/DeepSeek-V4\.1-Flash-1017$/m);
+    assert.match(listed.text(), /^On your Blast seat, prepaid in a coding session \(hyai run <agent>\): deepseek-ai\/DeepSeek-V4\.1-Flash-1214$/m);
     const json = sink();
     await models(['--json'], { env, out: json });
     assert.deepEqual(JSON.parse(json.text()), [], 'the list for scripts stays the per token list');
@@ -847,7 +847,7 @@ test('doctor, models and config tell the same story as a launch for a key with a
     setSetting('model', 'zai-org/GLM-5.3', env);
     const shown = sink();
     await config([], { env, out: shown });
-    assert.match(shown.text(), /Not used now: it is not usable right now\. hyai starts on deepseek-ai\/DeepSeek-V4\.1-Flash-1017\./);
+    assert.match(shown.text(), /Not used now: it is not usable right now\. hyai starts on deepseek-ai\/DeepSeek-V4\.1-Flash-1214\./);
   } finally {
     cleanup(env);
     await router.close();

@@ -1,5 +1,7 @@
-import { SETTING_HELP, SETTING_KEYS, getSetting, setSetting, unsetSetting, assertSettingKey, loadSettings, settingsWithSources, sourceLabel, checkLock } from '../settings.js';
-import { getAdapter } from '../adapters/index.js';
+import { SETTING_HELP, SETTING_KEYS, getSetting, setSetting, unsetSetting, assertSettingKey, loadSettings, settingsWithSources, sourceLabel, checkLock, explicitAgent } from '../settings.js';
+import { adapterNames, getAdapter } from '../adapters/index.js';
+import { BLAST_ORDER, pickAgent } from '../first-run.js';
+import { terminalText } from '../format.js';
 import { UserError } from '../errors.js';
 import { keyForRouter } from '../profiles.js';
 import { OWN, mismatch, routerKind } from '../routers.js';
@@ -24,7 +26,26 @@ Examples:
   hyai config unset base_url
 `;
 
-export async function config(args, { env = process.env, out = process.stdout, fetchImpl } = {}) {
+/**
+ * The agent under blast when none is set: bare blast starts the first installed one (first-run.js),
+ * not hyai's default, so that is what blast config shows. Under hyai the setting as it is.
+ */
+function blastAgent(env) {
+  const set = explicitAgent(env);
+  if (set) return { value: set, words: set };
+  const picked = pickAgent(env);
+  return picked
+    ? { value: picked, words: `(not set: blast starts ${getAdapter(picked).displayName}, the first installed)`, unset: `blast starts the first installed agent, here ${getAdapter(picked).displayName}.` }
+    : { value: null, words: '(not set: no agent installed yet)', unset: 'blast starts the first installed agent; none is installed yet.' };
+}
+
+/** Every agent by name, the ones bare blast looks for first. */
+function agentList() {
+  return [...BLAST_ORDER.filter((id) => adapterNames().includes(id)), ...adapterNames().filter((id) => !BLAST_ORDER.includes(id))].join(', ');
+}
+
+export async function config(args, { env = process.env, out = process.stdout, fetchImpl, program = 'hyai' } = {}) {
+  const blast = program === 'blast';
   const [action, key, ...rest] = args;
 
   if (action === 'help' || action === '--help' || action === '-h') {
@@ -40,11 +61,16 @@ export async function config(args, { env = process.env, out = process.stdout, fe
       const { settings, sources } = settingsWithSources(env);
       for (const k of SETTING_KEYS) {
         if (k === 'team' && !settings.team) continue;
-        out.write(`${k} = ${show(settings[k])}${sourceLabel(env, sources, k)}\n`);
+        const value = blast && k === 'agent' && !sources.agent ? blastAgent(env).words : show(settings[k]);
+        out.write(`${k} = ${value}${sourceLabel(env, sources, k)}\n`);
         if (k === 'model' && modelNote) out.write(`    Not used now: ${modelNote}\n`);
         out.write(`${indent(SETTING_HELP[k], 4)}\n`);
       }
       out.write('\nChange one with: hyai config set <key> <value>   More: hyai config --help\n');
+      return 0;
+    }
+    if (blast && key === 'agent') {
+      out.write(`${show(blastAgent(env).value)}\n`);
       return 0;
     }
     out.write(`${show(getSetting(key, env))}\n`);
@@ -57,10 +83,11 @@ export async function config(args, { env = process.env, out = process.stdout, fe
     const value = rest.join(' ');
     if (key === 'agent') {
       checkLock(env, key);
-      getAdapter(value.trim());
+      if (!adapterNames().includes(value.trim())) throw new UserError(`Unknown agent "${terminalText(value.trim())}". Agents: ${agentList()}.`);
     }
     const stored = setSetting(key, value, env);
     out.write(`${key} = ${stored}\n`);
+    if (blast && key === 'agent') out.write(`Bare blast and blast -c start ${getAdapter(stored).displayName} from now on; blast run <agent> starts another one for a session. Also: blast use.\n`);
     if (key === 'model' || key === 'small_model') {
       out.write('It is used as long as the router reports it warm. Otherwise hyai code falls back and says so.\n');
     }
@@ -71,6 +98,10 @@ export async function config(args, { env = process.env, out = process.stdout, fe
   if (action === 'unset') {
     if (!key) throw new UserError(`Which setting? hyai config unset <key>. Settings are: ${SETTING_KEYS.join(', ')}.`);
     unsetSetting(key, env);
+    if (blast && key === 'agent' && !explicitAgent(env)) {
+      out.write(`agent is back to its default: ${blastAgent(env).unset}\n`);
+      return 0;
+    }
     out.write(`${key} is back to its default: ${show(getSetting(key, env))}\n`);
     return 0;
   }

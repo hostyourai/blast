@@ -24,7 +24,7 @@ import { fixtureRows, sink } from './helpers.js';
 
 const BASE = 'https://hostyourai.com/api/v1';
 const KEY = 'hyai-rt-not-a-real-key';
-const FLASH = 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
+const FLASH = 'deepseek-ai/DeepSeek-V4.1-Flash-1214';
 
 function seat(over = {}) {
   return { id: 8, tier: { id: 'dsflash', name: 'DeepSeek Flash' }, status: 'active', models: [FLASH], agents_at_once: 1, in_session: false, cancel_at_period_end: false, allowance: { used_tokens: 62_400_000, limit_tokens: 100_000_000, exhausted: false }, ...over };
@@ -52,11 +52,11 @@ test('only a launch on HostYourAI with a seat names its session; a team router a
 
 test('what the person is told at the start: which models run on a seat, what is left, and that the rest is pay as you go', () => {
   const one = seatNotes([seat()], { timeZone: 'UTC' });
-  assert.deepEqual(one, ['Blast: seat (DeepSeek Flash): deepseek-ai/DeepSeek-V4.1-Flash-1017 runs on a seat in this session, prepaid (62.4M of 100M tokens). Any other model is pay as you go from your credits.']);
+  assert.deepEqual(one, ['Blast: seat (DeepSeek Flash): deepseek-ai/DeepSeek-V4.1-Flash-1214 runs on a seat in this session, prepaid (62.4M of 100M tokens). Any other model is pay as you go from your credits.']);
   // The router's own sentence wins over the figures, and nothing here adds seats up: with several, each has its own allowance.
   assert.match(seatNotes([seat({ allowance: { display: '38% used this week', used_tokens: 1, limit_tokens: 2 } })])[0], /prepaid \(38% used this week\)/);
   const notes = seatNotes([seat(), seat({ id: 12, tier: { id: 'kimi', name: 'Kimi' }, models: ['moonshotai/Kimi-K3'] })], { timeZone: 'UTC' });
-  assert.deepEqual(notes, ['Blast: 2 seats (DeepSeek Flash, Kimi): deepseek-ai/DeepSeek-V4.1-Flash-1017, moonshotai/Kimi-K3 run on a seat in this session, prepaid. Any other model is pay as you go from your credits.']);
+  assert.deepEqual(notes, ['Blast: 2 seats (DeepSeek Flash, Kimi): deepseek-ai/DeepSeek-V4.1-Flash-1214, moonshotai/Kimi-K3 run on a seat in this session, prepaid. Any other model is pay as you go from your credits.']);
 
   // Blast is unlimited (17 Dec 2026): an allowance that is used up gets no slow lane text; the
   // router's figures still show, and a busy box is the busy line (busy-line.test.js).
@@ -133,13 +133,13 @@ test('the models of a seat are usable in a session, whatever the shared list say
   const cold = rows.find((r) => r.id === 'moonshotai/Kimi-K3');
   assert.ok(!agentModels(rows).some((m) => m.id === cold.id), 'not usable per token');
 
-  const marked = withSeatModels(rows, [seat({ models: [cold.id] }), seat({ id: 12, models: ['deepseek-ai/DeepSeek-V4.1-Flash-1017'] })]);
+  const marked = withSeatModels(rows, [seat({ models: [cold.id] }), seat({ id: 12, models: ['deepseek-ai/DeepSeek-V4.1-Flash-1214'] })]);
   const usable = agentModels(marked);
   const kimi = usable.find((m) => m.id === cold.id);
   assert.equal(kimi[ON_SEAT], true);
   assert.equal(kimi.context_length, cold.context_length, 'the facts are the router\'s row');
   // Not on the list at all: the id the router named for the seat, nothing invented about it.
-  assert.deepEqual(usable.find((m) => m.id === 'deepseek-ai/DeepSeek-V4.1-Flash-1017'), { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1017', supports_tools: true, [ON_SEAT]: true });
+  assert.deepEqual(usable.find((m) => m.id === 'deepseek-ai/DeepSeek-V4.1-Flash-1214'), { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', supports_tools: true, [ON_SEAT]: true });
   assert.equal(rows.find((r) => r.id === cold.id)[ON_SEAT], undefined, 'the rows given are left as they were');
 
   // Where no session can be named (a settings file that outlives the launch), only what is usable
@@ -418,7 +418,7 @@ test('a session on a seat lists the seat\'s model only; without a seat the list 
 test('on a seat the person is told that the list is the seat\'s, and how to get every model', () => {
   const how = 'hyai run claude --pay-as-you-go';
   assert.deepEqual(seatNotes([seat()], { timeZone: 'UTC', everything: how }), [
-    'Blast: seat (DeepSeek Flash): deepseek-ai/DeepSeek-V4.1-Flash-1017 runs on a seat in this session, prepaid (62.4M of 100M tokens). This session lists that model only. Every model, pay as you go from your credits: hyai run claude --pay-as-you-go',
+    'Blast: seat (DeepSeek Flash): deepseek-ai/DeepSeek-V4.1-Flash-1214 runs on a seat in this session, prepaid (62.4M of 100M tokens). This session lists that model only. Every model, pay as you go from your credits: hyai run claude --pay-as-you-go',
   ]);
   const two = seatNotes([seat(), seat({ id: 12, tier: { id: 'kimi', name: 'Kimi' }, models: ['moonshotai/Kimi-K3'] })], { timeZone: 'UTC', everything: how });
   assert.match(two[0], /prepaid\. This session lists those models only\. Every model, pay as you go from your credits: hyai run claude --pay-as-you-go$/);

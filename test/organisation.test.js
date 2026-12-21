@@ -456,7 +456,14 @@ test('bare blast signs in at the router of the organisation, for its team, and s
   const m = machine(t, locked);
   for (const name of ['claude', 'pi']) fakeBin(m.env, name);
   m.env.PATH = path.dirname(fakeBin(m.env, 'pi'));
-  assert.equal(await main([], { ...m.io, program: 'blast' }), 0);
+  // The first sign-in asks what blast starts: the organisation set the router and the agent, so
+  // only the model is asked (Enter: best available), and the line says the agent is theirs.
+  const asked = [];
+  const err = sink();
+  assert.equal(await main([], { ...m.io, err, program: 'blast', choose: async (q) => { asked.push(q); return ''; } }), 0);
+  assert.equal(asked.length, 1, 'the model only');
+  assert.match(err.text(), /^Agent: Pi, set by your organisation\.$/m);
+  assert.match(err.text(), /^Where: set by your organisation's settings\.$/m);
   const grant = m.calls.find((c) => c.url.endsWith('/code'));
   assert.equal(new URL(grant.url).hostname, 'work.example');
   assert.equal(grant.team, 'Engineering');

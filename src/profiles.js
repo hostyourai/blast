@@ -201,18 +201,20 @@ export function listProfiles(env = process.env) {
 }
 
 /**
- * The sign-ins that are not the active one and whose key is still stored here, each with that key:
- * [{ name, base_url, key, source: 'profile' }], in the order they were made. A parked key whose
- * fingerprint is not the one recorded at sign-in is left out (never paired with an address it was
- * not made for). Nothing is switched: the active sign-in stays what every other command uses.
+ * Every sign-in on this machine whose key is still stored here, each with that key, in the order
+ * they were made: [{ name, base_url, key, source, active, team }]. The active one's key is the
+ * stored one, never the one HYAI_API_KEY gives this shell. A key whose fingerprint is not the one
+ * recorded at sign-in, or a key of the other kind of router, is left out: never paired with an
+ * address it was not made for. Nothing is switched: the active sign-in stays what every command uses.
  */
-export function parkedSignIns(env = process.env) {
+export function storedSignIns(env = process.env) {
   const data = read(env);
   const active = env[ORGANISATION]?.hideSlot ? null : activeIn(data, env);
   const found = [];
   for (const [name, meta] of Object.entries(data.profiles)) {
-    if (name === active || !meta || typeof meta.base_url !== 'string') continue;
-    const key = parked(data, name, env);
+    if (!meta || typeof meta.base_url !== 'string') continue;
+    const slot = name === active ? resolveKey({ ...env, HYAI_API_KEY: '' }) : null;
+    const key = name === active ? slot && slot.key : parked(data, name, env);
     if (!key || (meta.fingerprint !== undefined && meta.fingerprint !== fingerprint(key))) continue;
     let base;
     try {
@@ -220,9 +222,15 @@ export function parkedSignIns(env = process.env) {
     } catch {
       continue;
     }
-    found.push({ name, base_url: base, key, source: 'profile' });
+    if (mismatch(key, base)) continue;
+    found.push({ name, base_url: base, key, source: slot ? slot.source : 'profile', active: name === active, team: typeof meta.team === 'string' && meta.team ? meta.team : null });
   }
   return found;
+}
+
+/** The sign-ins that are not the active one, each with its stored key: [{ name, base_url, key, source: 'profile' }]. */
+export function parkedSignIns(env = process.env) {
+  return storedSignIns(env).filter((s) => !s.active).map(({ name, base_url, key }) => ({ name, base_url, key, source: 'profile' }));
 }
 
 /** Switches to another sign-in by number or name. Returns its entry. */

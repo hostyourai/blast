@@ -16,7 +16,9 @@ import { UserError } from './errors.js';
 // sign-in. Nothing is switched: hyai, and every other command, stay on the active sign-in. The
 // team router is one word away (--team-router), and a choice made for this shell or by the
 // organisation (HYAI_BASE_URL, HYAI_API_KEY, the managed file) is kept. Every outcome is one line
-// that says what runs and why.
+// that says what runs and why. Since 0.36.0 this is the rule while nothing is chosen with
+// `blast use` (blast-use.js), and the line says where to choose. The launch puts the agent's name
+// in front of the first such line (commands/code.js).
 
 /** blast's own word for a launch on the team router's sign-in, not on a Blast seat. */
 export const TEAM_ROUTER = '--team-router';
@@ -42,13 +44,58 @@ function hostOf(baseUrl) {
   }
 }
 
-/** "Blast Pro seat (Kimi K3)": the plan and its model as the router named them. */
-export function seatName(seats) {
-  const seat = Array.isArray(seats) ? seats[0] : null;
-  if (!seat) return 'Blast seat';
-  const plan = seat.plan && typeof seat.plan === 'object' && typeof seat.plan.name === 'string' && seat.plan.name ? seat.plan : null;
-  const model = (plan && typeof plan.model_label === 'string' && plan.model_label) || tierName(seat) || seatModelIds([seat])[0] || null;
-  return `${plan ? plan.name : 'Blast'} seat${model ? ` (${model})` : ''}`;
+/** How a start line says where to choose another start (blast-use.js). */
+export const CHANGE = 'change with blast use';
+
+/**
+ * The name of a seat's plan in the router's own words, or null: the seat's `plan_name`, a plan
+ * given as { name }, or the account's `plan_name` for the plan the seat names. GET /blast/me sends
+ * a plan's id per seat and its name once, for the seat this machine lands on (Blast unlimited).
+ */
+function planName(seat, me) {
+  if (typeof seat.plan_name === 'string' && seat.plan_name) return seat.plan_name;
+  if (seat.plan && typeof seat.plan === 'object' && typeof seat.plan.name === 'string' && seat.plan.name) return seat.plan.name;
+  if (me && typeof me === 'object' && typeof me.plan_name === 'string' && me.plan_name && typeof seat.plan === 'string' && seat.plan === me.plan) return me.plan_name;
+  return null;
+}
+
+/** "Blast Pro seat (Kimi K3)": one seat, its plan and the model it runs today, as the router named them. */
+export function seatLabel(seat, me = null) {
+  const model = tierName(seat) || seatModelIds([seat])[0] || null;
+  return `${planName(seat, me) || 'Blast'} seat${model ? ` (${model})` : ''}`;
+}
+
+/**
+ * Several seats of one plan, as one start (blast-use.js): "Blast seats (2 free, DeepSeek V4.1
+ * Flash)". The count only when every seat says whether it is handed out (`handed_out`), so the
+ * router said how many are free; one seat is seatLabel's.
+ */
+export function seatsLabel(seats, me = null) {
+  if (seats.length === 1) return seatLabel(seats[0], me);
+  const model = tierName(seats[0]) || seatModelIds([seats[0]])[0] || null;
+  const counted = seats.every((s) => typeof s.handed_out === 'boolean');
+  const inside = [counted ? `${seats.length} free` : null, model].filter(Boolean).join(', ');
+  return `${planName(seats[0], me) || 'Blast'} seats${inside ? ` (${inside})` : ''}`;
+}
+
+/**
+ * Where seats are, without their model, for the line of what blast starts (blast-use.js): "Blast
+ * Pro seat", "Blast seats" for several of one plan, "2 Blast seats" for several plans.
+ */
+export function seatPlace(seats, me = null) {
+  const list = Array.isArray(seats) ? seats.filter((s) => s && typeof s === 'object') : [];
+  if (list.length <= 1) return `${(list[0] && planName(list[0], me)) || 'Blast'} seat`;
+  const plans = new Set(list.map((s) => planName(s, me) || 'Blast'));
+  return plans.size === 1 ? `${[...plans][0]} seats` : `${list.length} Blast seats`;
+}
+
+/** The seats of a launch in a few words: one seat as seatLabel says it, several as "2 Blast seats (Kimi K3, DeepSeek V4.1 Flash)". */
+export function seatName(seats, me = null) {
+  const list = Array.isArray(seats) ? seats.filter((s) => s && typeof s === 'object') : [];
+  if (list.length === 0) return 'Blast seat';
+  if (list.length === 1) return seatLabel(list[0], me);
+  const models = [...new Set(list.map((s) => tierName(s) || seatModelIds([s])[0]).filter(Boolean))];
+  return `${list.length} Blast seats${models.length ? ` (${models.join(', ')})` : ''}`;
 }
 
 /**
@@ -60,7 +107,7 @@ export function seatName(seats) {
  * A seat lookup that fails starts nothing (a UserError): a seat holder would otherwise run on the
  * team router without having asked for it.
  */
-export async function seatFirst({ env, signIn, teamRouter = false, payAsYouGo = false, agent = null, fetchImpl, sleep }) {
+export async function seatFirst({ env, signIn, teamRouter = false, payAsYouGo = false, agent = null, fetchImpl, sleep, lookup = null }) {
   const base = signIn.settings.base_url;
   if (routerKind(base) !== OWN || payAsYouGo) return null;
   const at = `On your team's router at ${hostOf(base)}`;
@@ -75,14 +122,16 @@ export async function seatFirst({ env, signIn, teamRouter = false, payAsYouGo = 
   if (homes.length === 0) {
     return { line: `${at}: this machine has no sign-in at HostYourAI, so no Blast seat. For your Blast seat, sign in there once: blast login` };
   }
-  const machine = machineId(env);
+  // `lookup`: the launch's one lookup per sign-in (blast-use.js), so no sign-in is asked twice.
+  const machine = lookup ? null : machineId(env);
+  const ask = lookup || ((b, k) => lookupSeats(b, k, { ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), machine }));
   let failed = null;
   let ended = null;
   for (const home of homes) {
-    const got = await lookupSeats(home.base_url, home.key, { ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), machine });
+    const got = await ask(home.base_url, home.key);
     // A seat, or a seat that runs on another machine (the launch then says so and stops).
     if ((got.ok && got.seats.length > 0) || (got.stop && got.stop.kind === SEAT_ONE_MACHINE)) {
-      const line = got.ok ? `On your ${seatName(got.seats)} at HostYourAI, not on your team's router at ${hostOf(base)}. There instead: ${teamRouterCommand(agent)}` : null;
+      const line = got.ok ? `On your ${seatName(got.seats, got.me)} at HostYourAI, not on your team's router at ${hostOf(base)} · ${CHANGE}` : null;
       return { signIn: { settings: { ...signIn.settings, base_url: home.base_url }, key: home.key, source: home.source }, looked: got, line };
     }
     if (got.stop) ended = ended || got.stop;
@@ -92,5 +141,5 @@ export async function seatFirst({ env, signIn, teamRouter = false, payAsYouGo = 
     throw new UserError(`Could not look up your Blast seat at HostYourAI (${failed}). Nothing started. Try again in a moment, or start on your team's router on purpose: ${teamRouterCommand(agent)}`);
   }
   if (ended) return { line: `${at}: ${routerLine(ended.message, 'Your Blast seat has ended.')}` };
-  return { line: `${at}: your sign-in at HostYourAI has no Blast seat.` };
+  return { line: `${at}: your sign-in at HostYourAI has no Blast seat · ${CHANGE}` };
 }

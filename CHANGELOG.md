@@ -13,6 +13,49 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-21
+
+### Added
+- `blast use` chooses how blast starts on this machine: one numbered list of
+  your seats on your HostYourAI sign-in (your own and the ones given to you),
+  one line per plan with the model it runs today and how many are free, pay as
+  you go there, every team router you signed in to, and your own endpoint.
+  Seats you handed out to someone else are counted in one line, not offered. `blast use <number>` picks one. The
+  choice is blast's: `hyai` keeps its own sign-in.
+- `blast use` is the one place for what blast starts: where, which agent and
+  which model. On a terminal it asks each only when there is more than one
+  answer (the agents installed here; on a seat the plan decides the model, else
+  "Best available" first, then at most five models your key can use now and
+  Autopilot), Enter keeps what is there, and one line ends it: "blast starts
+  Codex CLI on your Blast Pro seat at HostYourAI (Kimi K3). Change: blast use".
+  The answers are the `agent` and `model` settings, so `blast config` shows
+  them.
+- The first sign-in on a machine (`blast login`, `blast setup`, or `blast`
+  without a key) asks those questions once, then goes on. Never without a
+  terminal, in CI, when `blast run <agent>` names the agent, or for what your
+  organisation's settings decide. A machine signed in before gets one line
+  once: "New: blast use chooses the seat, agent and model blast starts."
+- `blast setup` on a machine that is signed in asks them too, and its next
+  steps name `blast use`.
+- `blast whoami` says where blast starts and why on a `start` line.
+
+### Changed
+- Every `blast` start says in one line which agent runs where, ending in
+  "change with blast use", for example "Claude Code on your Blast seat
+  (DeepSeek V4.1 Flash) at HostYourAI · change with blast use". A choice that
+  is no longer there (a seat that ended, a router you signed out of) is dropped
+  once with a line that says so.
+- `HYAI_BASE_URL`, `HYAI_API_KEY` and IT's settings still decide over a choice,
+  and the start and the list say so.
+- A seat is named in the router's own words, for example "Blast Pro seat (Kimi
+  K3)", also with several seats on one account.
+- `blast config` shows the agent a plain `blast` starts (the first installed
+  when none is set), not hyai's default, and `blast config set agent` refuses
+  an unknown agent with the list; `blast doctor` checks that same agent.
+- The Blast logo also shows in a narrow terminal, such as a terminal pane in
+  an editor: a third, narrower script of 8 lines from 47 columns, so only a
+  terminal under 47 columns gets the word.
+
 ## [0.35.1] - 2026-12-21
 
 ### Security

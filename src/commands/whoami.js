@@ -4,6 +4,7 @@ import { fetchAccount, describeAccount } from '../account.js';
 import { managedReport, readManaged as readManagedFile } from '../managed-settings.js';
 import { keyForRouter, listProfiles } from '../profiles.js';
 import { describeSeats, fetchSeats } from '../blast.js';
+import { seatLookup, startLine } from '../blast-use.js';
 
 /** The sign-ins on this machine, numbered for hyai login --use, when there is more than one. */
 function profileLines(out, env) {
@@ -15,8 +16,20 @@ function profileLines(out, env) {
   for (const p of all) out.write(`${p.active ? '*' : ' '} ${p.n}. ${p.name}\n`);
 }
 
-/** `hyai whoami`: the account, team, route and key the router puts this computer in. */
-export async function whoami(_args, { env = process.env, out = process.stdout, fetchImpl, readManaged = readManagedFile } = {}) {
+/**
+ * `hyai whoami`: the account, team, route and key the router puts this computer in. Under blast
+ * also where blast starts and why (blast-use.js): its own choice, which hyai's sign-in is not.
+ */
+export async function whoami(args, io = {}) {
+  const status = await whoamiHere(args, io);
+  if (io.program === 'blast') {
+    const env = io.env || process.env;
+    (io.out || process.stdout).write(`${await startLine(env, { lookup: seatLookup({ env, fetchImpl: io.fetchImpl }) })}\n`);
+  }
+  return status;
+}
+
+async function whoamiHere(_args, { env = process.env, out = process.stdout, fetchImpl, readManaged = readManagedFile } = {}) {
   const settings = loadSettings(env);
   reportOrganisation(env, (line) => out.write(`${line}\n`));
   let found;

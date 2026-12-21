@@ -10,8 +10,10 @@
 // down towards the sign's pale inside (#ffd9ec), so they read on a dark and on a light terminal.
 //
 // Only on a terminal: a pipe or a script gets nothing, NO_COLOR and TERM=dumb get the pixels without
-// a single escape, a terminal without truecolor one flat pink from its 256 colours, and a narrow one
-// the 56 column script, or the word when even that does not fit.
+// a single escape, a terminal without truecolor one flat pink from its 256 colours. The script comes
+// in three widths, the outline rasterised at 76, 56 and 48 columns (LARGE, SMALL, NARROW; the last
+// for a terminal pane in an editor), tried in that order; each is as wide as its pixels and shows
+// when it fits, and a terminal too narrow for all three (under 47 columns) gets the word.
 
 /** The script at 76 columns, 14 lines: the logo. */
 export const LARGE = [
@@ -67,6 +69,27 @@ export const SMALL = [
   '...########............................................',
   '....#..................................................',
   '.......................................................',
+];
+
+/** The script at 48 columns, 8 lines, for a terminal pane narrower than the small one: the narrowest
+ * that still reads as the Blast script (44 and 40 did not). */
+export const NARROW = [
+  '.........................................##....',
+  '..........###..........#.................##.##.',
+  '.......########......####.............#########',
+  '.....######...#.....####...........########....',
+  '...#####..#...#....####...........######.......',
+  '..####...##..##...#####.........##...###...#...',
+  '.###....##..##...#####...###...###...##...#....',
+  '.##.##.##.###....####..#####..#.##..##...#.....',
+  '.####.########..####..#####..#..#####...##.....',
+  '..#...###....##.###..#####..#...#####.###......',
+  '.....##.....######..#########..###.#####.......',
+  '....###....###.##..########..####..###.........',
+  '....##....###..########.##...##.....#..........',
+  '...###..####...####.##.........................',
+  '...#######......#..............................',
+  '...##.##.......................................',
 ];
 
 /** The Blast pink, #ff2e97: the rim of the sign, the top of the logo, the one accent of every screen. */
@@ -163,10 +186,10 @@ const dim = (text, color) => (color ? `\x1b[2m${text}${RESET}` : text);
 
 /**
  * The logo: the large script, or the small one when the large one does not fit in `columns`, or the
- * word when neither does. Lit when `color`, in truecolor or the 256 colours.
+ * narrow one when the small one does not, or the word when none does. Lit when `color`, in truecolor or the 256 colours.
  */
 export function blastLogo({ color = false, depth = 'truecolor', columns = Infinity, tagline = '' } = {}) {
-  const grid = [LARGE, SMALL].find((g) => widthOf(g) <= columns);
+  const grid = [LARGE, SMALL, NARROW].find((g) => widthOf(g) <= columns);
   // Without colour every pixel is one colour, so two pixels on one cell make a full block.
   const lines = grid ? blocks(pixels(grid, color ? depth : 'flat'), color, depth) : [accent(WORD, color, depth)];
   if (tagline) lines.push(dim(tagline, color));

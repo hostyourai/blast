@@ -9,6 +9,7 @@ import { routerDownMessage } from '../models.js';
 import { chooseWithSeats } from '../session.js';
 import { fetchSeats, seatNotes } from '../blast.js';
 import { getAdapter } from '../adapters/index.js';
+import { pickAgent } from '../first-run.js';
 import { announcedBaseUrl, compareVersions, fetchLatest } from '../update.js';
 import { VERSION } from '../version.js';
 import { conflicts, readManaged as readManagedFile, snippetLines } from '../managed-settings.js';
@@ -116,7 +117,8 @@ export async function doctor(_args, { env = process.env, out = process.stdout, f
   // 4. Agent
   if (settings) {
     try {
-      const adapter = getAdapter(settings.agent);
+      // Under blast the agent bare blast starts (first-run.js), not hyai's default.
+      const adapter = getAdapter(program === 'blast' ? pickAgent(env) || 'claude' : settings.agent);
       const bin = adapter.findBinary(env);
       if (!bin) {
         fail(`${adapter.displayName} is not installed`);

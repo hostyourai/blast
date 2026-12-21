@@ -105,8 +105,8 @@ To choose the agent, name it:
 | Hermes Agent | `blast run hermes` |
 | T3 Code | `blast run t3` |
 
-Every agent runs on the same seat. `blast config set agent codex` makes one the
-default for a plain `blast`. You install each agent yourself; when one is
+Every agent runs on the same seat. `blast use` (or `blast config set agent
+codex`) makes one the default for a plain `blast` and `blast -c`. You install each agent yourself; when one is
 missing, `blast run` prints its install command. "Agents in detail" below has
 what blast sets up in each.
 
@@ -315,7 +315,9 @@ router makes for you. An older router without browser sign-in asks you to
 paste a key. `blast login --key`, a pipe or CI always paste a key.
 
 Each router and team you sign in to is kept. `blast whoami` lists them and
-`blast login --use <number or name>` switches to another one.
+`blast login --use <number or name>` switches to another one, for hyai and
+blast alike. Which seat or sign-in blast itself starts on is `blast use` (see
+"Choose how blast starts").
 
 `blast logout` removes the active key; your other sign-ins stay. On your own
 endpoint (see "Your own endpoint") it signs out of the endpoint first: its key
@@ -453,31 +455,87 @@ never goes to HostYourAI, and your HostYourAI key never goes to Anthropic. It
 only takes connections from your own user that carry the session's relay
 header. Without `BLAST_OWN_LOGIN=1` the session is on the seat only.
 
-### Your Blast seat and your team's router
+### Choose what blast starts: `blast use`
 
-blast shares its sign-ins with hyai (`blast whoami` lists them). When the
-active one is a router of your own company (signed in with `hyai login
---router ...`) and you are also signed in at HostYourAI with a Blast seat,
-`blast` starts on the seat. The team's router stays the active sign-in, so
-`hyai` keeps using it. Every start says in one line which of the two runs and
-why, for example:
+`blast use` is the one place for what a plain `blast` starts: where (which
+seat, sign-in or router), which agent and which model. On a terminal it asks
+those three, each only when there is more than one answer, Enter keeping what
+is there, and ends with one line:
 
 ```
-On your Blast Pro seat (Kimi K3) at HostYourAI, not on your team's router at acme.route.hostyourai.com. There instead: blast run claude --team-router
+blast starts Codex CLI on your Blast Pro seat at HostYourAI (Kimi K3). Change: blast use
+```
+
+The agent question lists the agents installed on this machine. On a Blast seat
+the plan decides the model, so there is no model question; on pay as you go, a
+team router or your own endpoint the first answer is "Best available (blast
+picks)", then at most five models your key can use right now, then Autopilot
+where the router offers it. The answers go into the `agent` and `model`
+settings, so `blast config` shows them too.
+
+With several seats, sign-ins or routers on one machine, the list says every
+way blast can start there, one line each, and a number picks one, also without
+the questions:
+
+```
+$ blast use
+How blast starts on this machine (* = where it starts now; hyai keeps its own sign-in):
+* 1. Your Blast Pro seat (Kimi K3) at HostYourAI
+  2. Your Blast seat (DeepSeek V4.1 Flash) at HostYourAI
+  3. Your team's router at acme.route.hostyourai.com (team acme)
+  4. Your own endpoint at http://localhost:11434/v1
+Choose with: blast use <number>
+$ blast use 2
+```
+
+The list holds your seats on your HostYourAI sign-in (your own and the ones a
+colleague gave you), one line per plan with the model it runs today and, with
+several seats on one plan, how many are free. A seat you handed out to someone
+is theirs and is no line of its own: one quiet line counts them. Then pay as
+you go there,
+every team router you signed in to with `blast login -r <url>`, and your own
+endpoint. The choice is kept for blast on this machine: `hyai` keeps its own
+sign-in, and `hyai login --use` never changes what blast starts on. Every start
+says in one line what runs and where to change it:
+
+```
+Claude Code on your Blast seat (DeepSeek V4.1 Flash) at HostYourAI, your choice · change with blast use
+```
+
+`blast whoami` shows the same on its `start` line. A choice that is no longer
+there (the seat ended, you signed out of that router) is dropped once, with a
+line that says so, and blast starts as if nothing was chosen.
+
+**The first sign-in.** The first time this machine signs in, with `blast login`,
+`blast setup` or a plain `blast` without a key, blast asks the questions of
+`blast use` once, then goes on. It never asks without a terminal (a script,
+CI), when `blast run <agent>` names the agent for that run, or for what your
+organisation's settings decide; nothing is stored then. A machine that was
+signed in before 0.36.0 gets one line once instead: "New: blast use chooses the
+seat, agent and model blast starts."
+
+**Nothing chosen.** blast shares its sign-ins with hyai. When the active one is
+a router of your own company (signed in with `hyai login --router ...`) and you
+are also signed in at HostYourAI with a Blast seat, `blast` starts on the seat
+and the team's router stays the active sign-in, so `hyai` keeps using it:
+
+```
+Claude Code on your Blast Pro seat (Kimi K3) at HostYourAI, not on your team's router at acme.route.hostyourai.com · change with blast use
 ```
 
 | What | `blast` starts on |
 |---|---|
 | a seat at HostYourAI, the team's router active | the seat |
-| the same, with `--team-router` | the team's router, as before |
-| `HYAI_BASE_URL` or `HYAI_API_KEY` in your shell, or IT's settings, name the team's router | the team's router, and the line says which one decides |
+| the same, with `--team-router` | the team's router, this once |
+| `HYAI_BASE_URL` or `HYAI_API_KEY` in your shell, or IT's settings, name a router | that router, also with a choice made in `blast use`, and the line says which one decides |
 | no sign-in at HostYourAI on this machine | the team's router; `blast login` signs you in at HostYourAI |
 | a sign-in at HostYourAI without a seat | the team's router |
 
 On the team's router your team's rules apply as before (see "Your own Claude or
 ChatGPT login on a team router"). When HostYourAI does not answer about your
-seat, nothing starts: try again, or start on the team's router on purpose with
-`--team-router`.
+seat, nothing starts: try again, or choose another start with `blast use`.
+`--pay-as-you-go` runs once on the HostYourAI sign-in of your choice, from your
+credits.
 
 <!-- blast-unlimited -->
 ## Pay as you go
@@ -503,8 +561,10 @@ blast run claude --pay-as-you-go
 
 ## Agents in detail
 
-`blast` starts the agent you chose (`blast config set agent claude`), else the
-first one installed of Claude Code, Codex, OpenCode, Pi, Hermes and T3 Code.
+`blast` starts the agent you chose (`blast use`, or `blast config set agent
+claude`), else the first one installed of Claude Code, Codex, OpenCode, Pi,
+Hermes and T3 Code; `blast config unset agent` goes back to that. The first
+line of every start names the agent.
 `blast run <agent>` names one (agy cannot carry a seat yet: it starts there
 only pay as you go), and `blast -c` continues the last session (in Codex:
 `codex resume --last`). Without a key, `blast` signs you in first ("Get
@@ -832,9 +892,9 @@ On a team router, Claude Code and Codex can run two ways: on the router's own
 models (your router key pays), or on your OWN login (a Claude subscription or
 Anthropic key, a ChatGPT sign-in or OpenAI key; the vendor bills you) with the
 router in between. Your team's route decides; there is no question and no
-flag. With a Blast seat at HostYourAI as well, `blast` starts on the seat and
-reaches the team's router with `--team-router` (see "Your Blast seat and your
-team's router").
+flag. With a Blast seat at HostYourAI as well, `blast` starts on the seat
+unless you choose the team's router with `blast use` (see "Choose how blast
+starts").
 
 | Where your key works | `blast run claude` / `blast run codex` |
 |---|---|

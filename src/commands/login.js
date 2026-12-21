@@ -9,6 +9,7 @@ import { fetchAccount } from '../account.js';
 import { browserLogin } from '../device-login.js';
 import { forgetActive, listProfiles, prepareSignIn, profileName, storeBaseUrl, useProfile } from '../profiles.js';
 import { forgetEndpoint, leaveEndpoint, loginEndpoint } from '../endpoint.js';
+import { firstSignIn, freshMachine } from '../blast-use.js';
 
 const USAGE = 'Usage: hyai login [--router <url>] [--key] [--use <number or name>] [--endpoint <url>]';
 
@@ -67,7 +68,23 @@ export function loginTarget(env, router, program) {
   return { baseUrl, team, fixed };
 }
 
-export async function login(args, {
+/**
+ * `hyai login`: a sign-in at a router or an endpoint, or another sign-in made the active one
+ * (--use). Under blast the first sign-in on this machine then asks once what blast starts
+ * (blast-use.js firstSignIn), on a terminal: `choose` asks those questions.
+ */
+export async function login(args, io = {}) {
+  const { env = process.env, out = process.stdout, program = 'hyai', interactive = Boolean(process.stdin.isTTY), fetchImpl, sleep } = io;
+  const fresh = program === 'blast' && freshMachine(env);
+  const code = await signIn(args, io);
+  if (code === 0 && fresh) {
+    const choose = io.choose || ((question) => askLine(question, { output: out }));
+    await firstSignIn({ env, program, fresh, interactive: interactive && Boolean(out.isTTY), write: (text) => out.write(text), ask: choose, fetchImpl, sleep });
+  }
+  return code;
+}
+
+async function signIn(args, {
   env = process.env,
   out = process.stdout,
   ask = askHidden,

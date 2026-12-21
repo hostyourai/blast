@@ -113,7 +113,7 @@ export function rasterize(d, columns) {
 
 if (process.argv[1] && import.meta.url.endsWith(process.argv[1].split('/').pop())) {
   const d = pathFrom(process.argv[2]);
-  for (const columns of [76, 56]) {
+  for (const columns of [76, 56, 48]) {
     console.log(`// ${columns} columns`);
     console.log(rasterize(d, columns).map((l) => `  '${l}',`).join('\n'));
   }

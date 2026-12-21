@@ -34,7 +34,9 @@ import { NO_AGENT, getSeatLine, pickAgent, signInFirst } from '../first-run.js';
 import { ENDPOINT_KEY_ENV, NO_KEY, activeEndpoint, endpointEnv, endpointKey, endpointKeyFrom, endpointModels } from '../endpoint.js';
 import { toolBudgetOn } from '../launch-profile.js';
 import { ensureLink } from '../link.js';
-import { seatFirst, takeTeamRouter } from '../seat-first.js';
+import { CHANGE, seatFirst, seatName, takeTeamRouter } from '../seat-first.js';
+import { firstSignIn, freshMachine, introLine, seatLookup, startForLaunch } from '../blast-use.js';
+import { agentName as nameOfAgent } from '../blast-questions.js';
 import { PAY_AS_YOU_GO, endSession, fallbackOn, listOnSeat, lookupSeats, namedOffSeat, payAsYouGoCommand, providerEscapes, seatModelIds, seatNotes, sessionFor, startOnSeat, takePayAsYouGo } from '../blast.js';
 
 /**
@@ -121,6 +123,8 @@ async function startAgent(name, givenArgs, {
   hostname,
   // The blast:// link for Fix my setup on the Blast page (link.js): set up once, at a person's start.
   linkImpl = ensureLink,
+  // The questions of what blast starts, at the first sign-in on this machine (blast-use.js).
+  choose = (question) => askLine(question, { input, output: err }),
 }, reserveDesktop = null) {
   // Under its second name, on a terminal: the Blast logo before the session (blast-logo.js), and on
   // a colour terminal the start in aligned lines instead of the sentence (blast-look.js).
@@ -129,7 +133,8 @@ async function startAgent(name, givenArgs, {
   // --private is hyai's own word: the session stays off the team board, the agent never sees it.
   const { args: sessionArgs, private: offBoard } = takePrivate(givenArgs);
   // --pay-as-you-go is hyai's own word too (blast.js): this launch is on the shared router, not on a Blast seat.
-  const { args: paidArgs, payAsYouGo } = takePayAsYouGo(sessionArgs);
+  const { args: paidArgs, payAsYouGo: payAsYouGoTyped } = takePayAsYouGo(sessionArgs);
+  let payAsYouGo = payAsYouGoTyped;
   // --team-router is blast's own word (seat-first.js): this launch on the team router's sign-in, not on a Blast seat.
   const { args: typedArgs, teamRouter } = takeTeamRouter(paidArgs);
   let args = typedArgs;
@@ -137,31 +142,61 @@ async function startAgent(name, givenArgs, {
   if (!env[ORGANISATION]) env = copyShell(env);
   // Bare blast uses the chosen agent or the first installed one.
   const blastStart = program === 'blast' && isSession(args);
-  const agentName = name || (blastStart ? pickAgent(env) : null);
+  let agentName = name || (blastStart ? pickAgent(env) : null);
   if (blastStart && !agentName) throw new UserError(NO_AGENT, 127);
+  // The first sign-in on this machine (blast-use.js): the browser, then once the questions of what
+  // blast starts, before anything below reads the agent, the start or the model. Not when this
+  // launch names its agent or gives the agent arguments: those win for the run and store nothing.
+  let signedNow = false;
+  if (blastStart && !reserveDesktop && freshMachine(env)) {
+    signedNow = await signInFirst({ env, err, interactive, fetchImpl, openUrl, sleep, hostname });
+    const plain = !name && args.length === 0 && !continueLast && !payAsYouGo && !teamRouter;
+    await firstSignIn({ env, program, fresh: signedNow, interactive: interactive && plain, write: (text) => err.write(text), ask: choose, fetchImpl, sleep: seatLookupSleep });
+    agentName = name || pickAgent(env);
+    if (!agentName) throw new UserError(NO_AGENT, 127);
+  }
+  // A machine signed in before 0.36.0: no question, one line once (blast-use.js).
+  const news = blastStart && !signedNow ? introLine(env, interactive) : null;
+  if (news) err.write(`hyai code: ${news}\n`);
+  // Under blast the first line that says where the session starts names the agent too (21 Dec 2026).
+  let named = false;
+  const sayStart = (line) => {
+    const text = !named && agentName && /^On /.test(line) ? `${nameOfAgent(agentName)} on ${line.slice(3)}` : line;
+    if (text !== line) named = true;
+    err.write(`hyai code: ${text}\n`);
+  };
+  // One seat lookup per sign-in for this whole launch (blast-use.js): asked at most once each.
+  const lookup = seatLookup({ env, fetchImpl, sleep: seatLookupSleep });
+  // blast use (blast-use.js): the start chosen for blast on this machine. hyai never reads it; a
+  // desktop app keeps its own sign-in.
+  const use = blastStart && !reserveDesktop ? await startForLaunch({ env, payAsYouGo, teamRouter, lookup, say: sayStart }) : null;
+  const picked = use && use.start;
+  if (picked && picked.payAsYouGo) payAsYouGo = true;
   // Your own endpoint (endpoint.js): no sign-in, no seat, no telemetry, and no HostYourAI key.
-  const endpoint = activeEndpoint(env);
+  const endpoint = picked ? picked.endpoint || null : activeEndpoint(env);
   if (endpoint) {
+    if (blastStart && !picked) sayStart(`On your own endpoint at ${endpoint} · ${CHANGE}`);
     const adapter = getAdapter(agentName || loadSettings(env).agent);
     return launchEndpoint(endpoint, adapter, continueIn(adapter, continueLast, args), { env, err, spawnImpl, fetchImpl, cwd, styled });
   }
-  if (blastStart) await signInFirst({ env, err, interactive, fetchImpl, openUrl, sleep, hostname });
+  if (blastStart && !picked) await signInFirst({ env, err, interactive, fetchImpl, openUrl, sleep, hostname });
   if (blastStart && interactive) linkImpl({ env, err });
   let settings = loadSettings(env);
   const desktop = reserveDesktop?.(settings);
   const chosen = getAdapter(agentName || settings.agent);
   args = continueIn(chosen, continueLast, args);
   if (chosen.platform && chosen.platform !== process.platform) throw new UserError(chosen.installHint, 127);
-  let signIn = desktop?.signIn || readSignIn(env, settings);
-  // Under blast a Blast seat comes before a team router (seat-first.js, 21 Dec 2026): with the active
-  // sign-in on a team router and a seat on the sign-in at HostYourAI, this launch runs on that one.
-  // hyai, and a desktop app that holds its own profile, keep the active sign-in.
-  const first = blastStart && !desktop ? await seatFirst({ env, signIn, teamRouter, payAsYouGo, agent: name, fetchImpl, sleep: seatLookupSleep }) : null;
+  let signIn = (picked && picked.signIn) || desktop?.signIn || readSignIn(env, settings);
+  if (picked && picked.signIn) settings = signIn.settings;
+  // Nothing chosen with blast use: a Blast seat comes before a team router (seat-first.js, 21 Dec
+  // 2026). With the active sign-in on a team router and a seat on the sign-in at HostYourAI, this
+  // launch runs on that one. hyai, and a desktop app that holds its own profile, keep the active sign-in.
+  const first = blastStart && !desktop && !picked ? await seatFirst({ env, signIn, teamRouter, payAsYouGo, agent: name, lookup }) : null;
   if (first && first.signIn) {
     signIn = first.signIn;
     settings = signIn.settings;
   }
-  if (first && first.line) err.write(`hyai code: ${first.line}\n`);
+  if (first && first.line && !use?.quiet) sayStart(first.line);
   const kind = routerKind(settings.base_url);
   // A team router says what this key gives each agent, and the notice its team or company wants
   // shown before every session (one GET /api/me). The notice comes first, before anything starts.
@@ -201,10 +236,13 @@ async function startAgent(name, givenArgs, {
 
   // Blast seats under this key (blast.js): the launch is the coding session, in every agent. The
   // seats' models are usable in it, and it starts on one unless the person chose a model.
-  const blast = await withBlastSession(telemetryFor({ settings: signIn.settings, env, baseUrl: signIn.settings.base_url }), { ...signIn, fetchImpl, payAsYouGo, agent: name, sleep: seatLookupSleep, env, looked: first && first.looked });
+  const blast = await withBlastSession(telemetryFor({ settings: signIn.settings, env, baseUrl: signIn.settings.base_url }), { ...signIn, fetchImpl, payAsYouGo, agent: name, sleep: seatLookupSleep, env, looked: (picked && picked.looked) || (first && first.looked) || null, lookup });
   const { me: blastMe, note: lookupNote } = blast;
   // An agent that cannot carry the seat (agy: no session header in its requests) runs pay as you go.
   const { telemetry, seats } = withoutSeatFor(chosen, blast, signIn.settings, name);
+  // Under blast every start says what runs and where to change it: here the seats of the active
+  // sign-in at HostYourAI, while nothing is chosen (blast use and seat-first.js said theirs).
+  if (blastStart && !picked && !(first && first.line) && !use?.quiet && telemetry.session) sayStart(`On your ${seatName(seats, blastMe)} at HostYourAI · ${CHANGE}`);
   // What the router says about the seat now, said with the start; one busy line a minute for the
   // whole launch, from the start and from a relay alike (busy.js).
   const now = seatNow(blastMe, telemetry, env);
@@ -457,14 +495,14 @@ const PAY_AS_YOU_GO_NOTE = 'pay as you go: nothing in this session runs on a Bla
  * asking for it. Without a confirmed answer --pay-as-you-go is the one way on; the stored opt-in
  * (pay_as_you_go_fallback) is not, since 18 Dec 2026: it was given for "no seat", not for "no answer".
  */
-async function withBlastSession(telemetry, { settings, key, fetchImpl, payAsYouGo = false, agent = null, sleep, env = process.env, looked = null }) {
+async function withBlastSession(telemetry, { settings, key, fetchImpl, payAsYouGo = false, agent = null, sleep, env = process.env, looked = null, lookup = null }) {
   // --pay-as-you-go: a launch on the shared router. The seats are not asked for and no session is named.
   if (payAsYouGo) return { telemetry, seats: [], me: null, note: null, payAsYouGo: true };
   // This install's id (machine.js) is made before the lookup and named on it, so the router picks
   // the seat this machine already holds (review of 17 Dec 2026). Only at HostYourAI.
   const machine = routerKind(settings.base_url) === HOSTYOURAI ? machineId(env) : null;
-  // Asked once per launch: seat-first.js may have asked already, for this same sign-in.
-  const got = looked || await lookupSeats(settings.base_url, key, { ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), machine });
+  // Asked once per launch: blast use or seat-first.js may have asked already, for this same sign-in.
+  const got = looked || await (lookup && machine ? lookup(settings.base_url, key) : lookupSeats(settings.base_url, key, { ...(fetchImpl ? { fetchImpl } : {}), ...(sleep ? { sleep } : {}), machine }));
   // The seat runs on another machine, or it ended: a stop, also with the pay as you go opt-in.
   if (got.stop) {
     throw new UserError(got.stop.kind === SEAT_ONE_MACHINE

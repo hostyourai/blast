@@ -94,6 +94,8 @@ export const SETTING_HELP = {
   team: ['The team name or ID to request at the next browser sign-in.'],
   agent: [
     'The agent hyai starts: opencode (default), codex, chatgpt (macOS), claude, claude-desktop (macOS), pi, hermes, agy, deepseek, conductor (macOS) or t3 (T3 Code).',
+    'Bare blast and blast -c start it too; not set, blast starts the first installed of',
+    'claude, codex, opencode, pi, hermes and t3. A run <agent> wins for that session.',
     'You install the agent yourself.',
   ],
   telemetry: [

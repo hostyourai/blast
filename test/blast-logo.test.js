@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { LARGE, SMALL, PINK, blastLogo, colorDepth, logoFor, nearest256 } from '../src/blast-logo.js';
+import { LARGE, SMALL, NARROW, PINK, blastLogo, colorDepth, logoFor, nearest256 } from '../src/blast-logo.js';
 import { pathFrom, rasterize } from './blast-script-raster.js';
 import { sink } from './helpers.js';
 
@@ -26,11 +26,12 @@ const visible = (text) => text.replace(/\x1b\[[0-9;]*m/g, '');
 const widest = (text) => Math.max(...visible(text).split('\n').map((l) => [...l].length));
 const lines = (text) => visible(text).split('\n').filter(Boolean);
 
-test('the grids are the Blast script of the site, rasterised at 76 and 56 columns', { skip: !ART && 'BLAST_LOGO_SOURCE is not set' }, () => {
+test('the grids are the Blast script of the site, rasterised at 76, 56 and 48 columns', { skip: !ART && 'BLAST_LOGO_SOURCE is not set' }, () => {
   assert.ok(fs.existsSync(ART), `BLAST_LOGO_SOURCE names ${ART}, which does not exist`);
   const d = pathFrom(ART);
   assert.deepEqual(LARGE, rasterize(d, 76), 'run node test/blast-script-raster.js "$BLAST_LOGO_SOURCE" and paste the 76 column grid');
   assert.deepEqual(SMALL, rasterize(d, 56), 'the same for the 56 column grid');
+  assert.deepEqual(NARROW, rasterize(d, 48), 'the same for the 48 column grid');
 });
 
 test('the large logo: the script in half blocks, 14 lines, at most 76 columns, the Blast pink at the top fading down', () => {
@@ -70,12 +71,35 @@ test('a narrow terminal gets the small script, then the word', () => {
   assert.equal(at(wide - 1), small);
   assert.equal(lines(small).length, SMALL.length / 2);
   assert.equal(at(narrow), small);
-  assert.equal(at(narrow - 1).trim(), 'Blast', 'too narrow for the script: the word');
-  for (const columns of [100, wide, wide - 1, narrow, narrow - 1, 12]) assert.ok(widest(logoFor(tty(columns), {})) <= columns, String(columns));
+  assert.notEqual(at(narrow - 1).trim(), 'Blast', 'below the small script: the narrow one, not yet the word');
+  for (const columns of [100, wide, wide - 1, narrow, narrow - 1, 51, 48, 47, 46, 12]) assert.ok(widest(logoFor(tty(columns), {})) <= columns, String(columns));
   // A terminal that does not say its width is taken as 80 columns.
   const unknown = sink();
   unknown.isTTY = true;
   assert.equal(visible(logoFor(unknown, TRUE)), at(100));
+});
+
+test('a terminal pane of 51 or 48 columns still gets the script, 8 lines; narrower than the script the word', () => {
+  // The owner's VS Code terminal pane was 51 columns wide and got the word: the small script needs
+  // 56. The narrow script is the site's outline at 48 columns, the narrowest that still reads as
+  // the Blast script (44 and 40 did not); below it the word stays. Like the other two it is as wide
+  // as its pixels: the raster's empty right column is trimmed, so it takes 47 columns and fits 47.
+  const TRUE = { COLORTERM: 'truecolor' };
+  const at = (columns) => visible(logoFor(tty(columns), TRUE));
+  const width = Math.max(...NARROW.map((r) => r.length));
+  assert.equal(width, 47);
+  assert.equal(NARROW.length, 16, '16 pixel rows');
+  const narrow = visible(blastLogo({ color: true, columns: 48 })) + '\n';
+  assert.equal(lines(narrow).length, 8, '8 lines of half blocks');
+  assert.match(narrow, /[▀▄█]/);
+  for (const columns of [51, 48, width]) {
+    assert.equal(at(columns), narrow, `${columns} columns: the narrow script`);
+    assert.ok(widest(at(columns)) <= columns, String(columns));
+  }
+  assert.equal(at(width - 1).trim(), 'Blast', `${width - 1} columns: the word`);
+  // Without colour the same pixels in blocks.
+  assert.doesNotMatch(logoFor(tty(51), { NO_COLOR: '1' }), /\x1b/);
+  assert.equal(lines(logoFor(tty(51), { NO_COLOR: '1' })).length, 8);
 });
 
 test('a pipe gets nothing; NO_COLOR and TERM=dumb get the pixels without a single escape', () => {

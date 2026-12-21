@@ -82,6 +82,7 @@ function blastSections() {
       ['blast', 'start the coding agent in this folder'],
       ['blast -c', 'continue the last session'],
       ['blast login', 'sign in in the browser, once'],
+      ['blast use', 'choose the seat, agent and model blast starts'],
     ] },
     { title: 'Agents', rows: [
       ...agents.map((id) => [`blast run ${id}`, `the same in ${getAdapter(id).displayName}`]),

@@ -14,6 +14,7 @@ import { update } from './commands/update.js';
 import { mcp } from './commands/mcp.js';
 import { setup } from './commands/setup.js';
 import { whoami } from './commands/whoami.js';
+import { use } from './blast-use.js';
 import { board } from './commands/board.js';
 import { chatgpt } from './commands/chatgpt.js';
 import { capacity } from './commands/capacity.js';
@@ -22,7 +23,7 @@ import { link } from './commands/link.js';
 import { renameText, renamed } from './program-name.js';
 import { sessionLook } from './blast-look.js';
 
-const COMMANDS = { setup, login, logout, models, last, code, run, config, doctor, whoami, help, update, mcp, board, capacity, fix, link, chatgpt, budget };
+const COMMANDS = { setup, login, logout, models, last, code, run, config, doctor, whoami, use, help, update, mcp, board, capacity, fix, link, chatgpt, budget };
 /** The commands by name: what "hyai" is followed by where it is the command typed (program-name.js). */
 export const COMMAND_NAMES = Object.keys(COMMANDS);
 
