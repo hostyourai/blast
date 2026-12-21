@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
+import { sendOnSeat } from './blast-router.js';
 import { peerUid, routerTarget } from './router-relay.js';
 import { IN_LINE, noticeFrom } from './busy.js';
 import { SEAT_CONFLICT, SEAT_ENDED, SEAT_ONE_MACHINE, errorCode, errorMessage, signalOf } from './seat-signals.js';
@@ -17,7 +18,9 @@ import { SEAT_CONFLICT, SEAT_ENDED, SEAT_ONE_MACHINE, errorCode, errorMessage, s
 //   - waits in line itself: a 429 `in_line` is asked again after Retry-After, with the busy line,
 //     because Codex does not retry it at all;
 //   - turns a 409 that does not resolve into one stop with the router's message, because Claude
-//     Code retries a 409 until its own timeout. After a stop nothing more reaches the router.
+//     Code retries a 409 until its own timeout. After a stop nothing more reaches the router;
+//   - sends the model requests through the Blast router when the launch chose it (0.36.1,
+//     blast-router.js), and to the platform itself only when the router never sent one on.
 // The lane relay (lane-relay.js) sends its seat requests through forwardOnSeat as well.
 
 // Never passed on: per connection, a credential, a browser's, or what the relay sets itself.
@@ -374,8 +377,10 @@ export function newRelayToken() {
  *   seatModels  the only models that go to the router
  *   hint        the end of the refusal line: how to start pay as you go on purpose
  *   onBusy      the busy line (busy.js); onSeat the seat's signals (seat-signals.js)
+ *   inference   the launch's lane through the Blast router (blast-router.js, chooseInference),
+ *               or null: every request to `baseUrl`, as before
  */
-export async function startSeatRelay({ baseUrl, key, agentKey = newRelayToken(), tokens = [], port = 0, headers = {}, seatModels = [], hint = null, ownerOf = peerUid, onBusy = null, onSeat = null, sleep = sleepFor, now = Date.now, limits = {}, random = crypto.randomBytes }) {
+export async function startSeatRelay({ baseUrl, key, agentKey = newRelayToken(), tokens = [], port = 0, headers = {}, seatModels = [], hint = null, ownerOf = peerUid, onBusy = null, onSeat = null, sleep = sleepFor, now = Date.now, limits = {}, random = crypto.randomBytes, inference = null }) {
   const uid = process.getuid();
   const owners = new WeakMap();
   const accepted = [agentKey, ...tokens].filter((t) => typeof t === 'string' && t);
@@ -445,7 +450,7 @@ export async function startSeatRelay({ baseUrl, key, agentKey = newRelayToken(),
       if (!res.writableFinished) hangUp.abort();
     });
     try {
-      const result = await forwardOnSeat({ send: () => send(target, { method: req.method, headers: out, body, signal: hangUp.signal }), res, onBusy, onSeat, sleep, now, limits, gone: () => closed && !res.writableEnded, signal: hangUp.signal, halted: () => stopped });
+      const result = await forwardOnSeat({ send: () => sendOnSeat(inference, req.url, target, send, { method: req.method, headers: out, body, signal: hangUp.signal }), res, onBusy, onSeat, sleep, now, limits, gone: () => closed && !res.writableEnded, signal: hangUp.signal, halted: () => stopped });
       if (result && result.stop && !stopped) stopped = result.stop;
     } catch (e) {
       if (closed) return;

@@ -13,6 +13,48 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-21
+
+### Changed
+- On a Blast seat the model requests go through the Blast router
+  (`blast.route.hostyourai.com`) when HostYourAI names it for your sign-in, in
+  every agent: Claude Code, Codex, OpenCode, Pi, Hermes Agent, T3 Code and
+  Claude Code with your own login next to the seat. The relay on `127.0.0.1`
+  sends them there with your own key, the install's id and the session's
+  name; the router sends each request on to HostYourAI, which checks the key
+  and the seat as before. The router keeps one line per request (the start of
+  your key, the model, tokens, time, status), never the text of a request or
+  an answer.
+- Before the agent starts, blast sends one free test request through the
+  router (a token count: no model runs, nothing is counted on your seat). It
+  shows that the router is open and reaches HostYourAI. When it does not come
+  back right, the session runs directly at HostYourAI as before, and you read
+  one line. An agent that cannot run on a seat stops before anything is sent.
+- One request of your agent reaches HostYourAI once, never twice. During a
+  session a request goes to HostYourAI directly after the router only when the
+  router did not send it on: no connection could be made, or the router
+  refused it at its own door (not open, full, too large, a path it does not
+  have). Every other failure comes back to your agent as the error it is, and
+  you read one line the first time.
+- A router that fails does not hold a session. After a failure it is left
+  alone for a minute, longer each time it fails again, and it gets requests
+  again only after it answered a new test request; meanwhile the session goes
+  on directly at HostYourAI. blast waits 330 seconds for the start of an
+  answer through the router, which is longer than HostYourAI gives a model to
+  start one; after that your agent gets an error and the next request goes
+  directly.
+- blast sends your key only to the Blast router of the place you signed in
+  on: `blast.route.hostyourai.com` for hostyourai.com. No other address is
+  used, also not another host of HostYourAI.
+- `BLAST_INFERENCE_ENDPOINT=https://blast.route.hostyourai.com/v1` in your
+  shell sends a seat session through the router before HostYourAI names it,
+  under the same rule, and the start says so. It is read from the environment
+  blast was started with, never from a file, only for a sign-in at
+  hostyourai.com, and it is not passed on to your agent.
+- The model list, telemetry, the seat lookup and the end of a session go to
+  HostYourAI directly, as before. A pay as you go session is not sent through
+  the router.
+
 ## [0.36.0] - 2026-12-21
 
 ### Added

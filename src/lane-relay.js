@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
+import { sendOnSeat } from './blast-router.js';
 import { peerUid } from './router-relay.js';
 import { HOSTYOURAI } from './routers.js';
 import { forwardOnSeat, pipeTo, traceContext } from './seat-relay.js';
@@ -152,8 +153,10 @@ function writeState(file, state) {
  *   stateFile   where the lane is written for the status line
  *   onBusy      called when the seat answers 429 in_line (busy.js), which says it once a minute
  *   onSeat      told what the router says of the seat (seat-signals.js); only for seat answers
+ *   inference   the launch's lane through the Blast router (blast-router.js), or null: the seat's
+ *               requests go to `seatBase`, as before. The own login never goes near it.
  */
-export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatModels = [], fallback, headers = {}, token, stateFile = null, ownerOf = peerUid, now = () => Date.now(), onBusy = null, onSeat: tellSeat = null, sleep = undefined, limits = {} }) {
+export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatModels = [], fallback, headers = {}, token, stateFile = null, ownerOf = peerUid, now = () => Date.now(), onBusy = null, onSeat: tellSeat = null, sleep = undefined, limits = {}, inference = null }) {
   const uid = process.getuid();
   const owners = new WeakMap();
   // The seat stopped this session (seat-signals.js): its later seat requests are answered here.
@@ -189,7 +192,7 @@ export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatM
       closed = true;
       if (!res.writableFinished) hangUp.abort();
     });
-    const result = await forwardOnSeat({ send: () => send(target(seat, req.url), { method: req.method, headers: sent, body, signal: hangUp.signal }), res, onBusy, onSeat: tellSeat, ...(sleep ? { sleep } : {}), now, limits, gone: () => closed && !res.writableEnded, signal: hangUp.signal, halted: () => stopped });
+    const result = await forwardOnSeat({ send: () => sendOnSeat(inference, req.url, target(seat, req.url), send, { method: req.method, headers: sent, body, signal: hangUp.signal }), res, onBusy, onSeat: tellSeat, ...(sleep ? { sleep } : {}), now, limits, gone: () => closed && !res.writableEnded, signal: hangUp.signal, halted: () => stopped });
     if (result && result.stop && !stopped) stopped = result.stop;
   };
   const toOwn = (req, body, res) => {

@@ -1,0 +1,519 @@
+import crypto from 'node:crypto';
+import { PassThrough } from 'node:stream';
+import { routerTarget } from './router-relay.js';
+import { isLoopback } from './routers.js';
+import { errorCode } from './seat-signals.js';
+
+// The Blast router (0.36.1, 21 Dec 2026). The owner: "blast.route must carry all the traffic. So
+// we must see everything of all users who have a seat." The platform names the router in
+// GET /blast/me (`inference_endpoint`, App\Support\Blast::inferenceEndpoint()); this module is
+// the one place that reads it, for every agent:
+//
+//   inferenceEndpoint  is the address the Blast router of the environment the person signed in
+//                      on: one host per environment, and no other host of ours;
+//   probeRouter        one free request through the router with the person's own key, before
+//                      the agent starts: the router's /health says ok while it is closed or
+//                      has no admin, so only a real answer counts;
+//   chooseInference    the two together, once per launch (code.js, withBlastSession): the
+//                      router, or the platform as before with one plain line. The person's own
+//                      BLAST_INFERENCE_ENDPOINT names the router before the platform does (the
+//                      rehearsal before production's flag goes on), under the same rule;
+//   sendOnSeat         one model request of the session (seat-relay.js, lane-relay.js): through
+//                      the router, and to the platform only when the router did not send it on.
+//
+// What goes through the router is what it serves with a platform key (hyai-route, caller_key.rs:
+// POST chat/completions, responses, messages and messages/count_tokens). The model list, the
+// telemetry, the seat lookup and the session's end stay on the platform: the router answers a
+// platform key 401 on every other path. A launch without a seat (pay as you go) has no relay and
+// is not sent through it.
+//
+// One request of an agent reaches the platform at most once (review of 21 Dec 2026). The router
+// itself says of a request it lost: "sent or not, nobody knows". So a request goes to the
+// platform after the router only when the router provably never sent it on: the connection could
+// not be made, or the router refused it at its own door. Everything else goes back to the agent
+// as the error it is, and the router rests so the rest of the session goes directly. The router
+// is not a second gate: the platform authenticates, enforces the seat and counts, whichever way
+// a request arrives.
+
+// The Blast router of each environment a person signs in on. The key is sent there, so this is a
+// list of whole hosts and not a rule about names: a customer's router and the site itself are
+// hosts of ours too, and neither is the Blast router. On staging the CLI can also be signed in
+// on the router's own host (its ingress sends /api/v1 to the platform).
+const PRODUCTION_ROUTER = 'blast.route.hostyourai.com';
+const STAGING_ROUTER = 'blast.route.staging.hostyourai.com';
+const PRODUCTION = new Set(['hostyourai.com', 'www.hostyourai.com']);
+const ROUTER_OF = new Map([
+  ...[...PRODUCTION].map((site) => [site, PRODUCTION_ROUTER]),
+  ['staging.hostyourai.com', STAGING_ROUTER],
+  [STAGING_ROUTER, STAGING_ROUTER],
+]);
+// On this machine (the tests, a local platform): http, a port, /v1.
+const LOCAL = /^http:\/\/(127\.0\.0\.1|localhost)(:[0-9]{1,5})?\/v1\/?$/;
+// The model requests the router serves with a platform key, under a relay's /v1.
+const SERVED = /^\/v1\/(messages(?:\/count_tokens)?|chat\/completions|responses)(?:\?|$)/;
+const COUNT = 'messages/count_tokens';
+// The header the router puts on an answer it waited on the platform for (request_trace.rs). On
+// a model request an answer with it came from the platform, and an answer without it was written
+// before anything was sent on. A count never carries it, sent on or not.
+const UPSTREAM_MS = 'x-hyai-route-upstream-ms';
+
+/** How long the router is left alone after it failed a request, and the most that grows to. */
+export const ROUTER_REST_MS = 60_000;
+export const ROUTER_REST_MAX_MS = 15 * 60_000;
+/** After it said it is full, and after an agent gave up on it before an answer started. */
+export const ROUTER_FULL_MS = 10_000;
+/**
+ * How long the start of an answer (its headers) is waited for through the router. The platform
+ * gives one source at most 300 s to start an answer, stream or not (InferenceForwardingService:
+ * 120 s, 300 s for a reasoning model or a customer's own upstream), and the first byte of a
+ * stream leaves the platform with the model's first token. So nothing the platform would still
+ * answer is cut at 330 s; a router that took a request and went silent is.
+ */
+export const ROUTER_HEADERS_MS = 330_000;
+const PROBE_MS = 3000;
+// A refusal of the router is a few hundred bytes, written at once.
+const REFUSAL_MAX = 16 * 1024;
+const REFUSAL_MS = 2000;
+
+// The router's refusals at its own door, before a byte went to the platform (caller_key.rs,
+// `closed`, `limited`, `too_large`). Only these, under their own status, send a request on to
+// the platform. `check`: the router as a whole is not serving, the person hears it once, and it
+// must answer a free count before it gets a request again. A full router and a body over its
+// limit say nothing about the session. Its 429 for one key (rate_limit_exceeded) is not here:
+// that is a limit an admin set, and the agent hears it.
+const AT_THE_DOOR = {
+  no_admin_yet: { status: 401, check: true },
+  not_open_yet: { status: 503, check: true },
+  server_overloaded: { status: 503, restMs: ROUTER_FULL_MS },
+  request_too_large: { status: 413 },
+};
+// The router's own words for a platform it lost. The request may have arrived there, so the
+// agent gets the answer; the router rests, because the platform can still be reached directly.
+const LOST_THE_PLATFORM = { upstream_unreachable: 502, upstream_error: 504 };
+// Its verdicts on this one request or this one key: the agent's to hear, and no reason to rest.
+const ABOUT_THE_REQUEST = new Set([400, 408, 429]);
+// A connection that could not be made: nothing was written, so nothing was sent on.
+const NO_CONNECTION = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT']);
+
+/**
+ * The Blast router's address for a sign-in, from the platform's answer: { endpoint, refused }.
+ * `endpoint` is written here, never the text as it came. `refused` says why an address that was
+ * given is not used (never the address itself); both null when none was given. The key goes
+ * where this says, so it is stricter than the platform's own rule: exactly the Blast router of
+ * the environment the person signed in on, and an address on this machine only for a sign-in on
+ * this machine.
+ */
+export function inferenceEndpoint(baseUrl, me) {
+  const given = me && typeof me === 'object' && !Array.isArray(me) ? me.inference_endpoint : null;
+  if (given === null || given === undefined || given === '') return { endpoint: null, refused: null };
+  const no = (refused) => ({ endpoint: null, refused });
+  if (typeof given !== 'string') return no('not an address');
+  let site;
+  try {
+    site = new URL(baseUrl);
+  } catch {
+    return no('this sign-in has no address');
+  }
+  const local = LOCAL.exec(given);
+  if (local && local[2] && Number(local[2].slice(1)) > 65535) return no('not an address');
+  if (isLoopback(baseUrl)) return local ? { endpoint: `http://${local[1]}${local[2] || ''}/v1`, refused: null } : no('a sign-in on this machine stays on this machine');
+  if (local) return no('an address on this machine');
+  const host = site.protocol === 'https:' ? ROUTER_OF.get(site.hostname.toLowerCase()) : undefined;
+  if (!host) return no('this sign-in has no Blast router');
+  const endpoint = `https://${host}/v1`;
+  // The whole text, compared as it came: no other host, port, path, query, user or spelling.
+  return given === endpoint || given === `${endpoint}/` ? { endpoint, refused: null } : no('not the Blast router of this sign-in');
+}
+
+/** Whether the person's own BLAST_INFERENCE_ENDPOINT is read for this sign-in: production, and this machine. */
+function readsOverride(baseUrl) {
+  if (isLoopback(baseUrl)) return true;
+  try {
+    const site = new URL(baseUrl);
+    return site.protocol === 'https:' && PRODUCTION.has(site.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function newTraceparent() {
+  let trace;
+  let span;
+  do {
+    trace = crypto.randomBytes(16).toString('hex');
+    span = crypto.randomBytes(8).toString('hex');
+  } while (/^0+$/.test(trace) || /^0+$/.test(span));
+  return `00-${trace}-${span}-01`;
+}
+
+/** A router's error code as a word for a line in the terminal, or null. */
+function word(code) {
+  return typeof code === 'string' && /^[a-z0-9_]{1,40}$/.test(code) ? code : null;
+}
+
+/** The code of a network error (ECONNRESET, ENOTFOUND) as it is, or null: an error text can repeat a header. */
+function netCode(err) {
+  return err && typeof err.code === 'string' && word(err.code.toLowerCase()) ? err.code : null;
+}
+
+/**
+ * One request through the router with the person's own key: a token count (Anthropic's
+ * POST /v1/messages/count_tokens). A right answer shows three things: the router has an admin,
+ * it is open, and it reaches the platform. It shows nothing about the key or the model: the
+ * platform answers a count with an estimate for any key and any model name, before its seat and
+ * model code runs. That is also why it costs nothing: no model runs, no run starts on the seat,
+ * and the router keeps no row of it. { ok: true } only for a 200 that is a count; otherwise
+ * { ok: false, reason }. Asked once: a launch does not wait on a router twice.
+ */
+export async function probeRouter(endpoint, key, { model, fetchImpl = globalThis.fetch, timeoutMs = PROBE_MS } = {}) {
+  let res;
+  let body = null;
+  try {
+    res = await fetchImpl(`${endpoint}/messages/count_tokens`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json', 'anthropic-version': '2023-06-01', traceparent: newTraceparent() },
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }] }),
+      // A router that sends the key's request elsewhere is not the router.
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    body = await res.json().catch(() => null);
+  } catch (err) {
+    return { ok: false, reason: err && err.name === 'TimeoutError' ? 'no answer in time' : netCode(err && err.cause) || 'no network' };
+  }
+  if (res.status !== 200) {
+    const code = word(errorCode(body));
+    return { ok: false, reason: code ? `HTTP ${res.status} ${code}` : `HTTP ${res.status}` };
+  }
+  if (!body || typeof body !== 'object' || !Number.isInteger(body.input_tokens) || body.input_tokens < 0) return { ok: false, reason: 'an answer that is no token count' };
+  return { ok: true };
+}
+
+/** The first model the seats list: what the test request names. */
+function firstModel(seats) {
+  for (const seat of Array.isArray(seats) ? seats : []) {
+    for (const model of Array.isArray(seat && seat.models) ? seat.models : []) if (typeof model === 'string' && model) return model;
+  }
+  return null;
+}
+
+/**
+ * What a session's model requests go through: the router at `endpoint`, while it works.
+ *
+ * A router that failed a request rests: it is not asked at all for a minute, two after the next
+ * failure in a row, then four, up to a quarter of an hour. After a rest it must answer the free
+ * count of the launch (`check`) before it gets a request again, and no request waits for that
+ * answer: the one that finds the rest over goes directly and starts the count. `say` gets one
+ * line the first time the router fails, once a session.
+ */
+function routerLane(endpoint, { say, now, check, headersMs, refusalMs }) {
+  let restUntil = 0;
+  let mustCheck = false;
+  let checking = null;
+  let strikes = 0;
+  let said = false;
+  // Paths this router answered 404 or 405 on: they stay on the platform for the session.
+  const off = new Set();
+  const rest = () => Math.min(ROUTER_REST_MS * 2 ** Math.max(0, strikes - 1), ROUTER_REST_MAX_MS);
+  const tell = (why) => {
+    if (said) return;
+    said = true;
+    say(`Blast: the Blast router is not taking requests (${why}), so this session goes on directly at HostYourAI.`);
+  };
+  const recheck = () => {
+    if (checking) return;
+    checking = Promise.resolve()
+      .then(check)
+      .then((ok) => ok === true, () => false)
+      .then((ok) => {
+        if (ok) mustCheck = false;
+        else restUntil = now() + rest();
+        checking = null;
+      });
+  };
+  return {
+    endpoint,
+    headersMs,
+    refusalMs,
+    /** The router's address for this request, or null: not a request it serves, or it is resting. */
+    target(method, url) {
+      const served = method === 'POST' ? SERVED.exec(String(url)) : null;
+      if (!served || off.has(served[1]) || now() < restUntil) return null;
+      if (mustCheck) {
+        recheck();
+        return null;
+      }
+      return routerTarget(endpoint, url);
+    },
+    /** The count that is on its way after a rest, if any (the tests wait for it). */
+    checked: () => checking || Promise.resolve(),
+    /** An answer came through: the router works. */
+    worked() {
+      strikes = 0;
+    },
+    /** The router failed a request: it rests, must pass the count again, and the person hears it once. */
+    failed(why) {
+      strikes += 1;
+      restUntil = now() + rest();
+      mustCheck = true;
+      tell(why);
+    },
+    /** The router is full: left alone for a few seconds. Nothing is wrong with it, so nothing is said or checked. */
+    full() {
+      restUntil = Math.max(restUntil, now() + ROUTER_FULL_MS);
+    },
+    /** The agent gave up before an answer started: a short rest and the count, without a word. */
+    gaveUp() {
+      restUntil = Math.max(restUntil, now() + ROUTER_FULL_MS);
+      mustCheck = true;
+    },
+    /** This router does not have this path: its requests stay on the platform. */
+    without(path, why) {
+      off.add(path);
+      tell(`${why} on ${path}`);
+    },
+  };
+}
+
+/**
+ * The one decision of a launch on a seat: the lane through the Blast router, or null for the
+ * platform as before. Null without a word when the platform names no router; null with one line
+ * (`say`) when it names one this version does not send to, or one that does not answer the test
+ * request right. Never throws: the router is no reason for a launch to fail.
+ *
+ * `override` is the person's own BLAST_INFERENCE_ENDPOINT, as the launch read it from the
+ * process environment (code.js; the CLI reads no file for it): an address used instead of the
+ * platform's, under the same address rule and the same test request, and said when it is used.
+ * It exists to run a real session through production's router before the platform's flag names
+ * it, so it is read for a sign-in at hostyourai.com (and on this machine, for the tests) and
+ * nowhere else. Empty is not set; any other text is taken as it is, like the platform's field.
+ */
+export async function chooseInference({ baseUrl, key, me, seats = [], fetchImpl = undefined, say = () => {}, now = Date.now, timeoutMs = undefined, override = undefined, headersMs = ROUTER_HEADERS_MS, refusalMs = REFUSAL_MS }) {
+  const own = typeof override === 'string' && override !== '';
+  if (own && !readsOverride(baseUrl)) {
+    say('Blast: BLAST_INFERENCE_ENDPOINT is only read for a sign-in at hostyourai.com, so this session runs directly at HostYourAI, as before.');
+    return null;
+  }
+  const { endpoint, refused } = inferenceEndpoint(baseUrl, own ? { inference_endpoint: override } : me);
+  if (refused) {
+    say(`Blast: ${own ? 'BLAST_INFERENCE_ENDPOINT names' : 'HostYourAI named'} a Blast router this version does not send to (${refused}), so this session runs directly at HostYourAI, as before.`);
+    return null;
+  }
+  const model = endpoint ? firstModel(seats) : null;
+  if (!endpoint || !model) return null;
+  const probe = () => probeRouter(endpoint, key, { model, ...(fetchImpl ? { fetchImpl } : {}), ...(timeoutMs ? { timeoutMs } : {}) }).catch(() => ({ ok: false, reason: 'no answer' }));
+  const first = await probe();
+  if (!first.ok) {
+    say(`Blast: the Blast router did not take a test request (${first.reason}), so this session runs directly at HostYourAI, as before.`);
+    return null;
+  }
+  if (own) say('Blast: this session goes through the Blast router named in BLAST_INFERENCE_ENDPOINT.');
+  return routerLane(endpoint, { say, now, check: () => probe().then((r) => r.ok), headersMs, refusalMs });
+}
+
+/**
+ * The start of an answer (at most `max` bytes, within `ms`): { body, complete }, { failed }
+ * when it broke off, or { body, complete: false, slow: true } when it did not end in time; the
+ * answer is then still open, and the caller passes the rest on or closes it.
+ */
+function readStart(got, max, ms) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    let size = 0;
+    let done = false;
+    let timer = null;
+    const finish = (result) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      got.off('data', onData);
+      got.off('end', onEnd);
+      got.off('error', onFail);
+      got.off('close', onClose);
+      resolve(result);
+    };
+    function onData(chunk) {
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > max) {
+        got.pause();
+        finish({ body: Buffer.concat(chunks), complete: false });
+      }
+    }
+    function onEnd() {
+      finish({ body: Buffer.concat(chunks), complete: true });
+    }
+    function onFail() {
+      finish({ failed: true });
+    }
+    function onClose() {
+      if (!got.complete) onFail();
+    }
+    timer = setTimeout(() => {
+      got.pause();
+      finish({ body: Buffer.concat(chunks), complete: false, slow: true });
+    }, ms);
+    got.on('data', onData);
+    got.on('end', onEnd);
+    got.on('error', onFail);
+    got.on('close', onClose);
+  });
+}
+
+/** An answer whose start was read, as an answer again: the same status, headers and body. */
+function again(got, read) {
+  const out = new PassThrough();
+  out.statusCode = got.statusCode;
+  out.headers = got.headers;
+  out.complete = true;
+  out.write(read.body);
+  if (read.complete) {
+    out.end();
+    return out;
+  }
+  got.on('error', (err) => out.destroy(err));
+  out.on('close', () => {
+    if (!got.complete) got.destroy();
+  });
+  got.pipe(out);
+  return out;
+}
+
+function codeIn(read) {
+  if (!read.complete) return null;
+  try {
+    return errorCode(JSON.parse(read.body.toString('utf8')));
+  } catch {
+    return null; // a page, not JSON
+  }
+}
+
+/**
+ * What an answer of the router means for the request it answers. One of:
+ *   { direct }           the router never sent the request on: it goes to the platform;
+ *   { pass }             the answer is the agent's, as it came; with `failed` the router also
+ *                        rests (its answer says it is not working, or nobody knows what it is),
+ *                        with `worked` it is known to work;
+ *   { broken }           no answer the agent can be given: an error, and the router rests.
+ * `count`: a token count, which never carries the router's wait on the platform, so its answers
+ * cannot be told apart and only a refusal at the door is acted on.
+ */
+async function verdictOf(got, { count, refusalMs }) {
+  const status = got.statusCode || 0;
+  const waited = got.headers[UPSTREAM_MS] !== undefined;
+  if (status >= 200 && status < 300) return { pass: got, worked: true };
+  // A router never sends a request elsewhere: the agent is not handed an address to follow.
+  if (status >= 300 && status < 400) {
+    got.destroy();
+    return { broken: `HTTP ${status}` };
+  }
+  // A path this router does not have: answered without the platform, by it or by what stands in front of it.
+  if (!waited && (status === 404 || status === 405)) {
+    got.resume();
+    return { direct: { path: true, why: `HTTP ${status}` } };
+  }
+  const atTheDoor = !waited && [401, 413, 503].includes(status);
+  const lost = status === 502 || status === 504;
+  if (!atTheDoor && !lost) {
+    if (waited) return { pass: got, worked: true };
+    return count || ABOUT_THE_REQUEST.has(status) ? { pass: got } : { pass: got, failed: `HTTP ${status}` };
+  }
+  const read = await readStart(got, REFUSAL_MAX, refusalMs);
+  // The platform's own answer, which takes its time: it is passed on as it comes.
+  if (read.slow && waited) return { pass: again(got, read), worked: true };
+  // The start of an answer and then nothing: not an answer, and not a reason to send again.
+  if (read.failed || read.slow) {
+    got.destroy();
+    return { broken: `HTTP ${status}` };
+  }
+  const code = codeIn(read);
+  if (atTheDoor) {
+    const known = code ? AT_THE_DOOR[code] : null;
+    if (known && known.status === status) return { direct: { why: code, ...known } };
+    // The ingress without the router behind it, or a refusal this version does not know: the
+    // router may have held the request when it went, so it is not sent again.
+    return count ? { pass: again(got, read) } : { pass: again(got, read), failed: `HTTP ${status}` };
+  }
+  if (code && LOST_THE_PLATFORM[code] === status) return { pass: again(got, read), failed: code };
+  if (waited) return { pass: again(got, read), worked: true };
+  return count ? { pass: again(got, read) } : { pass: again(got, read), failed: `HTTP ${status}` };
+}
+
+/** True when the request never left this machine: every connection attempt failed before a byte was written. */
+function neverSent(err) {
+  const tries = err && Array.isArray(err.errors) && err.errors.length > 0 ? err.errors : [err];
+  return tries.every((e) => Boolean(e) && NO_CONNECTION.has(e.code) && (e.syscall === 'connect' || e.syscall === 'getaddrinfo'));
+}
+
+/** An error for the agent in the relay's words: `code` is what the relay prints. */
+function failure(why) {
+  return Object.assign(new Error(`The Blast router gave no answer to pass on (${why}).`), { code: why });
+}
+
+/**
+ * One request of a seat session, sent once: through the router when the launch chose it
+ * (`lane`, from chooseInference) and it serves this request, else to `platform` as before.
+ * `send(target, opts)` sends it and resolves to the answer's start (status and headers).
+ *
+ * After the router the request goes to the platform only when the router never sent it on: no
+ * connection could be made, or the router refused it at its own door (verdictOf). Anything else
+ * is the agent's: the platform's answer through the router, the router's own verdict, or an
+ * error when there is nothing to pass on (the connection broke, a redirect, no answer within
+ * `lane.headersMs`). After a failure the router rests, so the agent's own retry goes directly.
+ */
+export async function sendOnSeat(lane, url, platform, send, opts) {
+  const target = lane ? lane.target(opts.method, url) : null;
+  if (!target) return send(platform, opts);
+  const agent = opts.signal || null;
+  const hungUp = () => Boolean(agent && agent.aborted);
+  // The agent's hang-up still closes the request, before and after the answer started; the wait
+  // for the start has a limit of its own.
+  const cut = new AbortController();
+  if (agent) {
+    if (agent.aborted) cut.abort();
+    else agent.addEventListener('abort', () => cut.abort(), { once: true });
+  }
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    cut.abort();
+  }, lane.headersMs);
+  let got;
+  try {
+    got = await send(target, { ...opts, signal: cut.signal });
+  } catch (err) {
+    if (late) {
+      lane.failed('no answer in time');
+      throw failure('no answer in time');
+    }
+    // The agent gave up while the router was silent: its next request does not wait there again.
+    if (hungUp()) {
+      lane.gaveUp();
+      throw err;
+    }
+    lane.failed(netCode(err) || 'no answer');
+    if (neverSent(err)) return send(platform, opts);
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+  const verdict = await verdictOf(got, { count: SERVED.exec(String(url))?.[1] === COUNT, refusalMs: lane.refusalMs });
+  if (hungUp()) {
+    if (verdict.pass) verdict.pass.destroy();
+    throw Object.assign(new Error('the agent hung up'), { code: 'ABORT_ERR' });
+  }
+  if (verdict.broken) {
+    lane.failed(verdict.broken);
+    throw failure(verdict.broken);
+  }
+  if (verdict.pass) {
+    if (verdict.failed) lane.failed(verdict.failed);
+    else if (verdict.worked) lane.worked();
+    return verdict.pass;
+  }
+  const { direct } = verdict;
+  if (direct.path) lane.without(SERVED.exec(String(url))[1], direct.why);
+  else if (direct.check) lane.failed(direct.why);
+  else if (direct.restMs) lane.full();
+  return send(platform, opts);
+}

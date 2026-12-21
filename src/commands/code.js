@@ -37,6 +37,10 @@ import { ensureLink } from '../link.js';
 import { CHANGE, seatFirst, seatName, takeTeamRouter } from '../seat-first.js';
 import { firstSignIn, freshMachine, introLine, seatLookup, startForLaunch } from '../blast-use.js';
 import { agentName as nameOfAgent } from '../blast-questions.js';
+import { chooseInference } from '../blast-router.js';
+
+// The person's own name for the Blast router, for one launch (blast-router.js, chooseInference).
+const ROUTER_VARIABLE = 'BLAST_INFERENCE_ENDPOINT';
 import { PAY_AS_YOU_GO, endSession, fallbackOn, listOnSeat, lookupSeats, namedOffSeat, payAsYouGoCommand, providerEscapes, seatModelIds, seatNotes, sessionFor, startOnSeat, takePayAsYouGo } from '../blast.js';
 
 /**
@@ -60,11 +64,17 @@ export async function run(args, io = {}) {
   return launchAgent(name, rest, io);
 }
 
-/** The shell without the budget file of a session around this one: a nested launch has its own sign-in. */
+/**
+ * The shell without the budget file of a session around this one (a nested launch has its own
+ * sign-in), and without BLAST_INFERENCE_ENDPOINT: that names a router for this launch
+ * (blast-router.js) and is nothing for the agent, or a launch inside it, to inherit.
+ */
 function ownShell(env) {
-  if (!env.HYAI_BUDGET_FILE) return env;
+  const named = Object.keys(env).filter((name) => name.toUpperCase() === ROUTER_VARIABLE);
+  if (!env.HYAI_BUDGET_FILE && named.length === 0) return env;
   const own = Object.create(Object.prototype, Object.getOwnPropertyDescriptors(env));
   delete own.HYAI_BUDGET_FILE;
+  for (const name of named) delete own[name];
   // Windows can list Path but answer PATH; a plain copy would lose it.
   if (env.PATH !== undefined) own.PATH = env.PATH;
   return own;
@@ -72,10 +82,14 @@ function ownShell(env) {
 
 // Check the app before sign-in. The browser can change which router to lock.
 async function launchAgent(name, args, io) {
-  const env = ownShell(io.env || process.env);
+  const shell = io.env || process.env;
+  // Read here, from the environment this process was started with, and nowhere else: no file
+  // of a project or of the home folder can name a router. The agent gets the shell without it.
+  const routerNamed = shell[ROUTER_VARIABLE];
+  const env = ownShell(shell);
   // On your own endpoint the launch itself says which agents run there.
   const chosen = getAdapter(name || loadSettings(env).agent);
-  if (!chosen.lockProfile || activeEndpoint(env)) return startAgent(name, args, { ...io, env });
+  if (!chosen.lockProfile || activeEndpoint(env)) return startAgent(name, args, { ...io, env, routerNamed });
   const bin = chosen.findBinary(env);
   if (!bin) throw new UserError(chosen.installHint, 127);
   let unlock;
@@ -89,7 +103,7 @@ async function launchAgent(name, args, io) {
     return child;
   };
   try {
-    return await startAgent(chosen.id, args, { ...io, env, spawnImpl }, reserveDesktop);
+    return await startAgent(chosen.id, args, { ...io, env, spawnImpl, routerNamed }, reserveDesktop);
   } finally {
     unlock?.();
   }
@@ -125,6 +139,8 @@ async function startAgent(name, givenArgs, {
   linkImpl = ensureLink,
   // The questions of what blast starts, at the first sign-in on this machine (blast-use.js).
   choose = (question) => askLine(question, { input, output: err }),
+  // The person's own BLAST_INFERENCE_ENDPOINT, as launchAgent read it from the process environment.
+  routerNamed = undefined,
 }, reserveDesktop = null) {
   // Under its second name, on a terminal: the Blast logo before the session (blast-logo.js), and on
   // a colour terminal the start in aligned lines instead of the sentence (blast-look.js).
@@ -222,7 +238,7 @@ async function startAgent(name, givenArgs, {
     : (launch, telemetry, ownLogin = false) => onBoard(launch, { agent: chosen.id, baseUrl: settings.base_url, key: found.key, telemetry, err, fetchImpl, gitImpl, cwd, ownLogin, input });
   // The team gateway belongs to the sign-in that supplied /api/me.
   const mcp = found ? mcpFrom(me, settings.base_url) : null;
-  if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, agent: name, seatLookupSleep, program, seatRelayImpl });
+  if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, agent: name, seatLookupSleep, program, seatRelayImpl, routerNamed });
   const seatCapable = typeof chosen.prepareSeatLaunch === 'function';
   // An agent with a login of its own on a team router: read the route before the start.
   const access = seatCapable && kind === OWN ? accessFrom(me) : null;
@@ -236,7 +252,7 @@ async function startAgent(name, givenArgs, {
 
   // Blast seats under this key (blast.js): the launch is the coding session, in every agent. The
   // seats' models are usable in it, and it starts on one unless the person chose a model.
-  const blast = await withBlastSession(telemetryFor({ settings: signIn.settings, env, baseUrl: signIn.settings.base_url }), { ...signIn, fetchImpl, payAsYouGo, agent: name, sleep: seatLookupSleep, env, looked: (picked && picked.looked) || (first && first.looked) || null, lookup });
+  const blast = await withBlastSession(telemetryFor({ settings: signIn.settings, env, baseUrl: signIn.settings.base_url }), { ...signIn, fetchImpl, payAsYouGo, agent: name, sleep: seatLookupSleep, env, looked: (picked && picked.looked) || (first && first.looked) || null, lookup, routerNamed, say: (line) => err.write(`hyai code: ${line}\n`) });
   const { me: blastMe, note: lookupNote } = blast;
   // An agent that cannot carry the seat (agy: no session header in its requests) runs pay as you go.
   const { telemetry, seats } = withoutSeatFor(chosen, blast, signIn.settings, name);
@@ -270,7 +286,7 @@ async function startAgent(name, givenArgs, {
   // person's opt-in, BLAST_OWN_LOGIN=1 (18 Dec 2026): a login on the machine alone is no reason.
   const ownLogin = typeof adapter.hasOwnLogin === 'function' ? adapter.hasOwnLogin({ env }) : null;
   if (ownLane({ agent: adapter.id, kind: routerKind(plan.settings.base_url), session: telemetry.session, payAsYouGo, signedIn: ownLogin, env })) {
-    return launchLanes(adapter, { bin, plan, seats, telemetry, args, env, err, spawnImpl, fetchImpl, cwd, laneRelayImpl, styled, now, busy, signals });
+    return launchLanes(adapter, { bin, plan, seats, telemetry, args, env, err, spawnImpl, fetchImpl, cwd, laneRelayImpl, styled, now, busy, signals, inference: await blast.route() });
   }
   // On a seat every request runs on the seat's model (18 Dec 2026). A model the agent is told to
   // use outside it (--model, -c model=, a subagent model), or an argument that sends the agent to
@@ -295,7 +311,10 @@ async function startAgent(name, givenArgs, {
   // relay of its own (Hermes) gets the seat relay as that relay.
   const seatModels = seatModelIds(seats);
   const ownRelay = typeof adapter.startSession === 'function';
-  const seatOpts = { headers: correlationMap(telemetry), seatModels, hint, onBusy: busy, onSeat: signals.onSeat };
+  // Where the seat's model requests go: the Blast router, or null for the platform (blast-router.js).
+  // Asked here, after every stop above: a launch that does not start asks the router nothing.
+  const inference = await blast.route();
+  const seatOpts = { headers: correlationMap(telemetry), seatModels, hint, onBusy: busy, onSeat: signals.onSeat, inference };
   const seatRelay = telemetry.session && !ownRelay
     ? await seatRelayImpl({ baseUrl: plan.settings.base_url, key: plan.key, ...seatOpts, tokens: voice && voice.voice && voice.voice.token ? [voice.voice.token] : [] })
     : null;
@@ -416,7 +435,7 @@ async function launchEndpoint(endpoint, adapter, args, { env, err, spawnImpl, fe
  * The both-lanes launch (lane-relay.js): the relay on 127.0.0.1 between Claude Code and the two
  * places it talks to, open until Claude Code exits. The seat goes back at the end, as always.
  */
-async function launchLanes(adapter, { bin, plan, seats, telemetry, args, env, err, spawnImpl, fetchImpl, cwd, laneRelayImpl, styled = false, now = null, busy = busyFrom(err), signals = signalsFrom(err, plan.settings.base_url) }) {
+async function launchLanes(adapter, { bin, plan, seats, telemetry, args, env, err, spawnImpl, fetchImpl, cwd, laneRelayImpl, styled = false, now = null, busy = busyFrom(err), signals = signalsFrom(err, plan.settings.base_url), inference = null }) {
   const config = adapter.buildConfig({ baseUrl: plan.settings.base_url, models: plan.models, autopilot: plan.autopilot, kind: HOSTYOURAI, model: plan.main.id, smallModel: plan.small.id });
   const rows = config.picker;
   const picker = rows.map((o) => ({ ...o, description: String(o.description || '').replace('HostYourAI router', 'your Blast seat') }));
@@ -434,6 +453,7 @@ async function launchLanes(adapter, { bin, plan, seats, telemetry, args, env, er
     stateFile,
     onBusy: busy,
     onSeat: signals.onSeat,
+    inference,
   });
   const session = launchSession(adapter.id, args);
   try {
@@ -495,9 +515,11 @@ const PAY_AS_YOU_GO_NOTE = 'pay as you go: nothing in this session runs on a Bla
  * asking for it. Without a confirmed answer --pay-as-you-go is the one way on; the stored opt-in
  * (pay_as_you_go_fallback) is not, since 18 Dec 2026: it was given for "no seat", not for "no answer".
  */
-async function withBlastSession(telemetry, { settings, key, fetchImpl, payAsYouGo = false, agent = null, sleep, env = process.env, looked = null, lookup = null }) {
+async function withBlastSession(telemetry, { settings, key, fetchImpl, payAsYouGo = false, agent = null, sleep, env = process.env, looked = null, lookup = null, say = () => {}, routerNamed = undefined }) {
+  // Without a seat session nothing goes through the Blast router, and it is not asked.
+  const route = async () => null;
   // --pay-as-you-go: a launch on the shared router. The seats are not asked for and no session is named.
-  if (payAsYouGo) return { telemetry, seats: [], me: null, note: null, payAsYouGo: true };
+  if (payAsYouGo) return { telemetry, seats: [], me: null, note: null, payAsYouGo: true, route };
   // This install's id (machine.js) is made before the lookup and named on it, so the router picks
   // the seat this machine already holds (review of 17 Dec 2026). Only at HostYourAI.
   const machine = routerKind(settings.base_url) === HOSTYOURAI ? machineId(env) : null;
@@ -517,7 +539,18 @@ async function withBlastSession(telemetry, { settings, key, fetchImpl, payAsYouG
   const session = sessionFor({ baseUrl: settings.base_url, launchId: telemetry.launchId, seats });
   // A seat's model is only ever offered together with the session that puts the request on the seat.
   // This install's id goes next to the session's name (machine.js): one seat, one sign-in.
-  return session ? { telemetry: { ...telemetry, session, machine: machine || machineId(env) }, seats, me, note: null, absent } : { telemetry, seats: [], me, note: null, absent };
+  if (!session) return { telemetry, seats: [], me, note: null, absent, route };
+  // Where the seat's model requests go (blast-router.js): through the Blast router when the
+  // platform names one and it answers a test request right, else to the platform as before.
+  // One decision for every agent: each relay a launch starts is handed what `route()` answers.
+  // It is asked by the launch itself, once it knows the agent starts: a launch that stops (an
+  // agent that cannot carry the seat, a model that is not on it) sends the router nothing.
+  let chosen = null;
+  const onSeat = () => {
+    chosen = chosen || chooseInference({ baseUrl: settings.base_url, key, me, seats, ...(fetchImpl ? { fetchImpl } : {}), say, override: routerNamed });
+    return chosen;
+  };
+  return { telemetry: { ...telemetry, session, machine: machine || machineId(env) }, seats, me, note: null, absent, route: onSeat };
 }
 
 /**
@@ -755,7 +788,7 @@ export async function codexVoice({ baseUrl, key, env, relayImpl = startCodexVoic
  * runs on the router's models. The router plan is needed when one of them runs on the router;
  * with every agent on its own login a router without usable rows still starts.
  */
-async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me = null, mcp = null, payAsYouGo = false, agent = null, seatLookupSleep, program = 'hyai', seatRelayImpl = startSeatRelay }) {
+async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me = null, mcp = null, payAsYouGo = false, agent = null, seatLookupSleep, program = 'hyai', seatRelayImpl = startSeatRelay, routerNamed = undefined }) {
   const { key, settings } = signIn;
   const bin = adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);
@@ -774,7 +807,7 @@ async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fet
   // Blast seats under this key (blast.js): the agents T3 starts are this launch's coding session.
   // The seats' models are usable in it, and it starts on one unless the person chose a model.
   // Read with the key and the router this launch runs on (read at the top), never a later one.
-  const blast = await withBlastSession(telemetryFor({ settings, env, baseUrl: settings.base_url }), { settings, key, fetchImpl, payAsYouGo, agent: agent || adapter.id, sleep: seatLookupSleep, env });
+  const blast = await withBlastSession(telemetryFor({ settings, env, baseUrl: settings.base_url }), { settings, key, fetchImpl, payAsYouGo, agent: agent || adapter.id, sleep: seatLookupSleep, env, routerNamed, say: (line) => err.write(`hyai code: ${line}\n`) });
   const { telemetry, seats, me: blastMe, note: lookupNote } = blast;
   if (program === 'blast' && !payAsYouGo) stopWithoutSeat(blast, settings, agent || adapter.id);
   // A plain `hyai run t3` on a Mac with the T3 Code app: HostYourAI as a provider in the app's own
@@ -819,7 +852,7 @@ async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fet
   let launch;
   let seatRelay = null;
   try {
-    seatRelay = onSeatNow ? await seatRelayImpl({ baseUrl: settings.base_url, key, headers: correlationMap(telemetry), seatModels, hint, onBusy: busy, onSeat: signals.onSeat }) : null;
+    seatRelay = onSeatNow ? await seatRelayImpl({ baseUrl: settings.base_url, key, headers: correlationMap(telemetry), seatModels, hint, onBusy: busy, onSeat: signals.onSeat, inference: await blast.route() }) : null;
     launch = adapter.prepareCompositeLaunch({
       bin, baseUrl: seatRelay ? seatRelay.base : settings.base_url, kind, key: seatRelay ? seatRelay.token : key, args: serverArgs, env, cacheDir: cacheDir(env), dataDir: dataDir(env), telemetry: seatRelay ? throughRelay(telemetry, seatRelay) : telemetry, modes, plan, teamModels: team, launchToken, mcp,
       // Pi inside T3 cannot carry the seat: it runs only without one, with the stored opt-in.

@@ -186,12 +186,11 @@ Press Cancel at your plan on your Blast page. Your seat keeps working until the
 end of the period you paid, then it stops and nothing more is charged. On a
 seat someone gave you, Leave seat hands it back to them.
 
-### Invoices and VAT
+### Invoices
 
-Prices include VAT, unless VAT is reverse charged. Your invoices are under
-Invoices on your Blast page, which opens Settings, Billing
-(https://hostyourai.com/app/settings?tab=billing). Your card and invoice
-address are under Payment method.
+Your invoices are under Invoices on your Blast page, which opens Settings,
+Billing (https://hostyourai.com/app/settings?tab=billing). Your card and
+invoice address are under Payment method.
 
 ### Giving a seat to a colleague
 
@@ -419,6 +418,30 @@ On a seat:
   and, at most once a minute, while you work. The relay waits as the router
   asks and tries again, so the agent sees no error.
 - Every request carries a W3C `traceparent`: the agent's own, or a new one.
+- The seat's model requests go through the Blast router
+  (`blast.route.hostyourai.com`) when HostYourAI names it for your sign-in:
+  the relay sends them there with your own key, and the router sends each one
+  on to HostYourAI, which checks the key and the seat as before. The router
+  keeps one line per request (the start of your key, the model, tokens, time,
+  status), never the text of a request or an answer. Before the agent starts,
+  blast sends one free test request through it, which shows that the router
+  is open and reaches HostYourAI; when that does not come back right, the
+  session runs directly at HostYourAI and you read one line. One request of
+  your agent reaches HostYourAI once: during the session it goes there
+  directly after the router only when the router did not send it on (no
+  connection, or a refusal at the router's own door). Any other failure comes
+  back to your agent as the error it is, the router is left alone for a
+  minute or more, and the session goes on directly at HostYourAI meanwhile.
+  The model list, telemetry, the seat lookup and the end of the session
+  always go to HostYourAI directly. If your network allows hosts by name,
+  allow both `hostyourai.com` and `blast.route.hostyourai.com`. Your key is
+  sent only to the Blast router of the place you signed in on, never to
+  another address. With
+  `BLAST_INFERENCE_ENDPOINT=https://blast.route.hostyourai.com/v1` in your
+  shell a seat session goes through the router before HostYourAI names it.
+  The variable is read from the environment blast was started with, never
+  from a file, only for a sign-in at hostyourai.com, and your agent does not
+  inherit it; the start says when it is used.
 - When Blast moves your plan to another model, the start says so once, with a
   link to what changed.
 - The session never runs pay as you go by accident. It does not start when the
@@ -463,7 +486,7 @@ those three, each only when there is more than one answer, Enter keeping what
 is there, and ends with one line:
 
 ```
-blast starts Codex CLI on your Blast Pro seat at HostYourAI (Kimi K3). Change: blast use
+blast starts Codex CLI on your Blast Pro seat at HostYourAI (Kimi K3.1 Pro). Change: blast use
 ```
 
 The agent question lists the agents installed on this machine. On a Blast seat
@@ -480,7 +503,7 @@ the questions:
 ```
 $ blast use
 How blast starts on this machine (* = where it starts now; hyai keeps its own sign-in):
-* 1. Your Blast Pro seat (Kimi K3) at HostYourAI
+* 1. Your Blast Pro seat (Kimi K3.1 Pro) at HostYourAI
   2. Your Blast seat (DeepSeek V4.1 Flash) at HostYourAI
   3. Your team's router at acme.route.hostyourai.com (team acme)
   4. Your own endpoint at http://localhost:11434/v1
@@ -520,7 +543,7 @@ are also signed in at HostYourAI with a Blast seat, `blast` starts on the seat
 and the team's router stays the active sign-in, so `hyai` keeps using it:
 
 ```
-Claude Code on your Blast Pro seat (Kimi K3) at HostYourAI, not on your team's router at acme.route.hostyourai.com · change with blast use
+Claude Code on your Blast Pro seat (Kimi K3.1 Pro) at HostYourAI, not on your team's router at acme.route.hostyourai.com · change with blast use
 ```
 
 | What | `blast` starts on |
