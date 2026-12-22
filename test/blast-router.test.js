@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { main } from '../src/cli.js';
-import { ROUTER_FULL_MS, ROUTER_HEADERS_MS, ROUTER_REST_MAX_MS, ROUTER_REST_MS, chooseInference, inferenceEndpoint, probeRouter, sendOnSeat } from '../src/blast-router.js';
+import { ROUTER_FULL_MS, ROUTER_HEADERS_MS, ROUTER_REST_MAX_MS, ROUTER_REST_MS, ROUTER_SILENT_MS, chooseInference, inferenceEndpoint, probeRouter, sendOnSeat } from '../src/blast-router.js';
 import { startSeatRelay } from '../src/seat-relay.js';
 import { startLaneRelay } from '../src/lane-relay.js';
 import { FAKE_KEY, cleanup, fakeBin, mockRouter, recordSpawn, sink, tempEnv } from './helpers.js';
@@ -41,7 +41,9 @@ after(async () => {
 /**
  * A server that records every request. `answer(seen, i)` may return { status, headers, body },
  * { hang } (the request is read and never answered), { reset } (read, then the connection is
- * cut), or { status, headers, stall } (the headers go out and the body never comes).
+ * cut; with { reset: promise } when that promise settles), or { status, headers, stall } (the
+ * headers go out, with `body` as a first piece when given, and the rest never comes). `wait`
+ * holds an answer back for that many ms.
  */
 async function server(answer = () => null, prefix = '/api/v1') {
   const seen = [];
@@ -53,15 +55,21 @@ async function server(answer = () => null, prefix = '/api/v1') {
       const a = answer(seen, seen.length - 1) || { status: 200, headers: { 'content-type': 'application/json' }, body: '{"ok":true}' };
       if (a.hang) return;
       if (a.reset) {
-        req.socket.destroy();
+        Promise.resolve(a.reset).then(() => req.socket.destroy());
         return;
       }
-      res.writeHead(a.status, a.headers || { 'content-type': 'application/json' });
-      if (a.stall) {
-        res.flushHeaders();
-        return;
-      }
-      res.end(typeof a.body === 'string' || Buffer.isBuffer(a.body) ? a.body : JSON.stringify(a.body || {}));
+      const write = () => {
+        if (res.destroyed) return;
+        res.writeHead(a.status, a.headers || { 'content-type': 'application/json' });
+        if (a.stall) {
+          res.flushHeaders();
+          if (a.body) res.write(a.body);
+          return;
+        }
+        res.end(typeof a.body === 'string' || Buffer.isBuffer(a.body) ? a.body : JSON.stringify(a.body || {}));
+      };
+      if (a.wait) setTimeout(write, a.wait);
+      else write();
     });
   });
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
@@ -83,12 +91,21 @@ function refusal(status, code, message, url = '/v1/messages') {
   return { status, headers: { 'content-type': 'application/json' }, body };
 }
 
-/** One request of an agent to a relay; `giveUpMs` hangs up when no answer started by then. */
-function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0 } = {}) {
+/**
+ * One request of an agent to a relay; `giveUpMs` hangs up when no answer started by then,
+ * `leaveOnStart` hangs up the moment an answer starts.
+ */
+function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0, leaveOnStart = false } = {}) {
   const url = new URL(`${base}${p}`);
   return new Promise((resolve, reject) => {
     const data = payload === undefined ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload);
     const req = http.request(url, { method, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
+      if (leaveOnStart) {
+        res.on('error', () => {});
+        req.destroy();
+        resolve({ status: res.statusCode, left: true });
+        return;
+      }
       let body = '';
       res.on('data', (c) => { body += c; });
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
@@ -103,6 +120,18 @@ function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0 } = {})
     req.on('error', (e) => (giveUpMs ? resolve({ gaveUp: true }) : reject(e)));
     req.end(data);
   });
+}
+
+/** The moment the relay has noticed a hang-up: the lane rests. Waited for, not guessed. */
+async function noticed(s) {
+  for (let i = 0; i < 400 && s.lane.target('POST', '/v1/messages'); i += 1) await new Promise((r) => setTimeout(r, 5));
+  assert.equal(s.lane.target('POST', '/v1/messages'), null, 'the lane rests after a hang-up');
+}
+
+/** An agent that gives up on its request after `ms`; resolves once the relay has noticed. */
+async function givenUp(s, ms) {
+  assert.deepEqual(await s.ask('/messages', { giveUpMs: ms }), { gaveUp: true });
+  await noticed(s);
 }
 
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -312,14 +341,41 @@ test('BLAST_INFERENCE_ENDPOINT names the router before the platform does: the sa
     assert.deepEqual(sent, [`${PROD_ROUTER}/messages/count_tokens`], 'the key went to that address and nowhere else');
     assert.equal(says.length, 1);
 
-    // Any other host, of ours or not, is refused before anything is sent; it wins over the field.
-    for (const other of ['https://acme.route.hostyourai.com/v1', 'https://www.hostyourai.com/v1', 'https://anything-at-all.hostyourai.com/v1', 'https://evil.example/v1', STAGING_ROUTER, ` ${PROD_ROUTER}`, `${PROD_ROUTER}\n`, '   ']) {
+    // Any other host, of ours or not, is refused before anything is sent to it. While the
+    // platform names no router the session then runs as before.
+    const others = ['https://acme.route.hostyourai.com/v1', 'https://www.hostyourai.com/v1', 'https://anything-at-all.hostyourai.com/v1', 'https://evil.example/v1', STAGING_ROUTER, ` ${PROD_ROUTER}`, `${PROD_ROUTER}\n`, '   '];
+    for (const other of others) {
       says.length = 0;
-      assert.equal(await chooseInference({ baseUrl: PROD, key: FAKE_KEY, me: { inference_endpoint: PROD_ROUTER }, seats, say, override: other, fetchImpl: never }), null, JSON.stringify(other));
+      assert.equal(await chooseInference({ baseUrl: PROD, key: FAKE_KEY, me: {}, seats, say, override: other, fetchImpl: never }), null, JSON.stringify(other));
       assert.equal(says.length, 1, JSON.stringify(other));
       assert.match(says[0], /^Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to \([^)]+\), so this session runs directly at HostYourAI, as before\.$/);
       assert.ok(!says[0].includes('acme') && !says[0].includes('evil'), 'an address that was refused is not printed');
     }
+    // Once the platform names the router, a variable that is refused no longer keeps the
+    // session off it (0.36.2): the variable is left aside, said so, and the platform's own
+    // answer decides. Nothing goes to the address that was refused.
+    for (const other of others) {
+      says.length = 0;
+      sent.length = 0;
+      const lane = await chooseInference({ baseUrl: PROD, key: FAKE_KEY, me: { inference_endpoint: PROD_ROUTER }, seats, say, override: other, fetchImpl: count });
+      assert.equal(lane && lane.endpoint, PROD_ROUTER, JSON.stringify(other));
+      assert.deepEqual(sent, [`${PROD_ROUTER}/messages/count_tokens`], JSON.stringify(other));
+      assert.equal(says.length, 1, JSON.stringify(other));
+      assert.match(says[0], /^Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to \([^)]+\), so it is not used\.$/);
+      assert.ok(!says[0].includes('acme') && !says[0].includes('evil'), 'an address that was refused is not printed');
+    }
+    // A variable left aside and a field the platform names wrongly: both are said, nothing is sent.
+    says.length = 0;
+    assert.equal(await chooseInference({ baseUrl: PROD, key: FAKE_KEY, me: { inference_endpoint: 'https://acme.route.hostyourai.com/v1' }, seats, say, override: 'https://evil.example/v1', fetchImpl: never }), null);
+    assert.equal(says.length, 2);
+    assert.match(says[0], /^Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to \([^)]+\), so it is not used\.$/);
+    assert.match(says[1], /^Blast: HostYourAI named a Blast router this version does not send to \([^)]+\), so this session runs directly at HostYourAI, as before\.$/);
+    // A variable that is used still comes first: the rehearsal names the router itself.
+    says.length = 0;
+    sent.length = 0;
+    const both = await chooseInference({ baseUrl: PROD, key: FAKE_KEY, me: { inference_endpoint: PROD_ROUTER }, seats, say, override: PROD_ROUTER, fetchImpl: count });
+    assert.equal(both.endpoint, PROD_ROUTER);
+    assert.deepEqual(says, ['Blast: this session goes through the Blast router named in BLAST_INFERENCE_ENDPOINT.']);
 
     // Not on staging: the router there stands in front of the platform already, and until the
     // opening MR runs there it does not send the install's id on.
@@ -327,6 +383,13 @@ test('BLAST_INFERENCE_ENDPOINT names the router before the platform does: the sa
       says.length = 0;
       assert.equal(await chooseInference({ baseUrl: base, key: FAKE_KEY, me: {}, seats, say, override: STAGING_ROUTER, fetchImpl: never }), null);
       assert.deepEqual(says, ['Blast: BLAST_INFERENCE_ENDPOINT is only read for a sign-in at hostyourai.com, so this session runs directly at HostYourAI, as before.']);
+      // And there too the platform's own answer decides once it names the router.
+      says.length = 0;
+      sent.length = 0;
+      const lane = await chooseInference({ baseUrl: base, key: FAKE_KEY, me: { inference_endpoint: STAGING_ROUTER }, seats, say, override: 'https://evil.example/v1', fetchImpl: count });
+      assert.equal(lane && lane.endpoint, STAGING_ROUTER);
+      assert.deepEqual(sent, [`${STAGING_ROUTER}/messages/count_tokens`]);
+      assert.deepEqual(says, ['Blast: BLAST_INFERENCE_ENDPOINT is only read for a sign-in at hostyourai.com, so it is not used.']);
     }
 
     says.length = 0;
@@ -414,11 +477,15 @@ test('a request the router refused before it sent it on goes to the platform, on
       await s.lane.checked();
       assert.equal(asked(s.router).length, 2, `${name}: no session request was tried on it`);
       assert.equal(counts(s.router).length, 1, `${name}: one count`);
-      // The count was refused: another minute. Then the router is back, answers the count, and takes requests again.
+      // The count was refused: two minutes this time. Then the router is back, answers the count, and takes requests again.
       assert.equal(await s.via(), 'platform');
       assert.equal(counts(s.router).length, 1);
       broken = false;
       s.clock.at += ROUTER_REST_MS + 1;
+      assert.equal(await s.via(), 'platform');
+      await s.lane.checked();
+      assert.equal(counts(s.router).length, 1, `${name}: a count that failed is a failure, so the rest is longer`);
+      s.clock.at += ROUTER_REST_MS;
       assert.equal(await s.via(), 'platform', 'the request that asks is not held for the answer');
       await s.lane.checked();
       assert.equal(await s.via(), 'router', `${name}: back`);
@@ -656,7 +723,268 @@ test('a router that keeps failing rests longer each time, and one that stays sil
   }
 });
 
-test('a path this router does not have (404, 405): that request goes to the platform once, and that path stays there', async () => {
+// 0.36.2 (22 Dec 2026, the review of the lane's state machine). A router can take model
+// requests, give no answer, and still answer the free count. Until this version an agent's
+// hang-up before an answer started was always a person changing their mind, and any answer to
+// a count said the router works. So such a router got a request back after every rest, and the
+// agent hung in it again.
+test('an agent that keeps hanging up early on a router that stays silent while its count answers: each time the router is left alone twice as long, without a word', async () => {
+  let silent = false;
+  const s = await session(() => (silent ? { hang: true } : null));
+  try {
+    assert.equal(await s.via(), 'router');
+    silent = true;
+    // Early: it may be a person changing their mind, so nothing is said and nothing is called
+    // broken. But a router that keeps getting hung up on is not handed every next request.
+    for (const [i, rest] of [ROUTER_FULL_MS, 2 * ROUTER_FULL_MS, 4 * ROUTER_FULL_MS, 8 * ROUTER_FULL_MS].entries()) {
+      await givenUp(s, 120);
+      assert.equal(asked(s.router).length, i + 2, 'the router got it');
+      s.clock.at += rest - 1;
+      assert.equal(await s.via(), 'platform');
+      await s.lane.checked();
+      assert.equal(counts(s.router).length, i, `left alone for ${rest} ms`);
+      s.clock.at += 2;
+      assert.equal(await s.via(), 'platform', 'the request that finds the rest over goes directly');
+      await s.lane.checked();
+      assert.equal(counts(s.router).length, i + 1, 'the count passes: this router answers counts');
+    }
+    assert.deepEqual(s.says, [], 'a hang-up before an answer started is nothing to report');
+    // An answer of the model through the router: what was before no longer counts.
+    silent = false;
+    assert.equal(await s.via(), 'router');
+    silent = true;
+    await givenUp(s, 120);
+    s.clock.at += ROUTER_FULL_MS + 1;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 5, 'the short rest again');
+    assert.equal(asked(s.platform).length, 9, 'and no request the agent gave up on was sent to the platform');
+  } finally {
+    await s.close();
+  }
+});
+
+test('requests in flight when the agent hangs up are one hang-up, not one each', async () => {
+  const s = await session(() => ({ hang: true }));
+  try {
+    const flying = Array.from({ length: 4 }, () => s.ask('/messages', { giveUpMs: 150 }));
+    for (const got of await Promise.all(flying)) assert.deepEqual(got, { gaveUp: true });
+    await noticed(s);
+    // The other three follow the first within the same moment.
+    await new Promise((r) => setTimeout(r, 100));
+    s.clock.at += ROUTER_FULL_MS + 1;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 1, 'ten seconds, as after one');
+    assert.deepEqual(s.says, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an agent that hangs up after a long silence: that is the router\'s failure at once, and the second such keeps the session direct', async () => {
+  assert.ok(ROUTER_SILENT_MS >= 60_000 && ROUTER_SILENT_MS < 300_000, 'longer than a person waits before changing their mind, shorter than the five minutes agents give a request');
+  let silent = true;
+  const s = await session(() => (silent ? { hang: true } : null), { silentMs: 80 });
+  try {
+    await givenUp(s, 200);
+    assert.deepEqual(s.says, [LINE('no answer in time')], 'an agent whose own limit ran out is not a person changing their mind');
+    s.clock.at += ROUTER_FULL_MS + 1;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 0, 'a minute of rest, as after any failure');
+    s.clock.at += ROUTER_REST_MS;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 1);
+    await givenUp(s, 200);
+    const seen = s.router.seen.length;
+    silent = false;
+    s.clock.at += 24 * 60 * ROUTER_REST_MS;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(await s.via(), 'platform');
+    assert.equal(s.router.seen.length, seen, 'two silences with no model answer between them: the session stays direct');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the wait for the start of an answer running out twice in a row keeps the session direct; a model answer between them starts the count again', async () => {
+  let silent = true;
+  const s = await session(() => (silent ? { hang: true } : null), { headersMs: 150 });
+  const back = async (ms) => {
+    s.clock.at += ms + 1;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+  };
+  try {
+    assert.equal((await s.ask()).status, 502);
+    assert.deepEqual(s.says, [LINE('no answer in time')]);
+    await back(ROUTER_REST_MS);
+    // The router answers a model request: what was before no longer counts.
+    silent = false;
+    assert.equal(await s.via(), 'router');
+    silent = true;
+    assert.equal((await s.ask()).status, 502);
+    await back(ROUTER_REST_MS);
+    assert.equal(counts(s.router).length, 2, 'one silence since its last answer: it is asked again');
+    // Now twice with nothing between them.
+    assert.equal((await s.ask()).status, 502);
+    const seen = s.router.seen.length;
+    silent = false;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await back(later);
+    assert.equal(s.router.seen.length, seen, 'the session stays direct');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('requests that wait in the same silence are one silence: one event does not close the lane', async () => {
+  let silent = true;
+  const s = await session(() => (silent ? { hang: true } : null), { headersMs: 150 });
+  try {
+    // Three requests of one agent (a main turn and two helpers), all sent before anyone knew.
+    for (const got of await Promise.all([s.ask(), s.ask(), s.ask()])) assert.equal(got.status, 502);
+    assert.equal(asked(s.router).length, 3);
+    silent = false;
+    s.clock.at += ROUTER_REST_MS + 1;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 1, 'one failure: a minute, and the count');
+    assert.equal(await s.via(), 'router', 'and one silence: the router is back');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a long silence counts whatever else happened meanwhile: a helper request the agent gave up on early does not hide the main one', async () => {
+  const s = await session(() => ({ hang: true }), { headersMs: 400 });
+  try {
+    for (const turn of [1, 2]) {
+      // One turn of an agent: the main request, and a helper it gives a short limit of its own.
+      const main = s.ask();
+      await givenUp(s, 40);
+      assert.equal((await main).status, 502, `turn ${turn}: the main request waited the lane's limit out`);
+      if (turn === 1) {
+        s.clock.at += ROUTER_REST_MS + 1;
+        assert.equal(await s.via(), 'platform');
+        await s.lane.checked();
+        assert.equal(counts(s.router).length, 1, 'one silence: after the rest the router is asked again');
+      }
+    }
+    assert.deepEqual(s.says, [LINE('no answer in time')]);
+    // Two long silences with no model answer between them: closed, whatever the helpers did.
+    const seen = s.router.seen.length;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) {
+      s.clock.at += later + 1;
+      assert.equal(await s.via(), 'platform');
+      await s.lane.checked();
+    }
+    assert.equal(s.router.seen.length, seen, 'no request and no count goes to the router again');
+  } finally {
+    await s.close();
+  }
+});
+
+test('an answer that starts late is an answer: a model that takes longer than a long wait to start is no silence, also when the agent stops it while it streams', async () => {
+  // The start of the answer comes after 250 ms; a wait counts as long from 60 ms.
+  const slow = { wait: 250, status: 200, headers: { 'content-type': 'text/event-stream', 'x-hyai-route-upstream-ms': '240' }, stall: true, body: 'event: ping\ndata: {}\n\n' };
+  const s = await session(() => slow, { silentMs: 60 });
+  try {
+    for (const turn of [1, 2, 3]) {
+      assert.deepEqual(await s.ask('/messages', { leaveOnStart: true }), { status: 200, left: true }, `turn ${turn}`);
+      // The relay has seen the hang-up before the next turn starts.
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(asked(s.router).length, 3, 'every turn went through the router');
+    assert.equal(asked(s.platform).length, 0);
+    assert.equal(counts(s.router).length, 0, 'it never rested, so nothing was counted again');
+    assert.deepEqual(s.says, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test('the agent\'s own token counts say nothing about model requests: a router that fails those rests longer each time, whatever its counts answer', async () => {
+  const s = await session(() => ({ status: 500, headers: { 'content-type': 'text/html' }, body: 'x' }));
+  try {
+    assert.equal((await s.ask()).status, 500);
+    for (const [i, rest] of [ROUTER_REST_MS, 2 * ROUTER_REST_MS, 4 * ROUTER_REST_MS].entries()) {
+      s.clock.at += rest - 1;
+      assert.equal(await s.via(), 'platform');
+      await s.lane.checked();
+      assert.equal(counts(s.router).length, 2 * i, `no count of the launch before ${rest} ms are over`);
+      s.clock.at += 2;
+      assert.equal(await s.via(), 'platform');
+      await s.lane.checked();
+      // Claude Code counts its own context through the router, and the router answers it.
+      const own = await s.ask('/messages/count_tokens');
+      assert.equal(own.status, 200);
+      assert.equal(counts(s.router).length, 2 * i + 2, 'the launch\'s count and the agent\'s own');
+      assert.equal((await s.ask()).status, 500, 'the model request fails again');
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+test('requests in flight when the router dies are one failure, not one each: the rest that follows is a minute', async () => {
+  let cut;
+  const died = new Promise((r) => { cut = r; });
+  let dead = true;
+  const s = await session(() => (dead ? { reset: died } : null));
+  try {
+    const flying = Array.from({ length: 5 }, () => s.ask());
+    while (asked(s.router).length < 5) await new Promise((r) => setTimeout(r, 10));
+    cut();
+    for (const got of await Promise.all(flying)) assert.equal(got.status, 502);
+    assert.equal(s.platform.seen.length, 0, 'sent or not, nobody knows: none of them went to the platform');
+    dead = false;
+    s.clock.at += ROUTER_REST_MS - 1;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 0, 'resting');
+    s.clock.at += 2000;
+    assert.equal(await s.via(), 'platform');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 1, 'one event, one minute: not the quarter of an hour of five failures');
+    assert.equal(await s.via(), 'router');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a count that keeps failing after a rest makes the rest longer, as a failed request does', async () => {
+  const closed = (u) => refusal(503, 'not_open_yet', 'This router is not open for requests yet.', u);
+  let shut = false;
+  const s = await session((url) => (shut ? closed(url) : null));
+  s.state.count = () => (shut ? closed('/v1/messages/count_tokens') : { status: 200, body: { input_tokens: 3 } });
+  try {
+    shut = true;
+    assert.equal(await s.via(), 'platform');
+    const at = [];
+    const t0 = s.clock.at;
+    // A request every five seconds for twenty minutes: when is the router counted?
+    for (let sec = 5; sec <= 1200; sec += 5) {
+      s.clock.at = t0 + sec * 1000;
+      const before = counts(s.router).length;
+      assert.equal(await s.via(), 'platform');
+      await s.lane.checked();
+      if (counts(s.router).length > before) at.push(sec);
+    }
+    assert.deepEqual(at, [60, 180, 420, 900], 'after one minute, then two more, four more and eight more: not every minute');
+    assert.equal(asked(s.router).length, 1, 'and no request of the session in all that time');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a path this router does not have (404, 405): that request goes to the platform once, and that path stays there for a minute', async () => {
   for (const status of [404, 405]) {
     const s = await session((url) => (url.startsWith('/v1/responses') ? { status, headers: { 'content-type': 'application/json' }, body: { error: { code: 'not_found' } } } : null));
     try {
@@ -667,6 +995,28 @@ test('a path this router does not have (404, 405): that request goes to the plat
       assert.equal(await s.via('/messages'), 'router', 'the paths it has still go through it');
       assert.equal(await s.via('/chat/completions'), 'router');
       assert.deepEqual(s.says, [LINE(`HTTP ${status} on responses`)]);
+      // Not for the whole session (0.36.2): what answered may have been the ingress while the
+      // router restarted. After a minute the router is asked again for that path; while it
+      // still has none, that request goes to the platform once more, and never twice.
+      s.clock.at += ROUTER_REST_MS - 1;
+      assert.equal(await s.via('/responses'), 'platform');
+      assert.equal(asked(s.router).filter((r) => r.url.startsWith('/v1/responses')).length, 1, 'not within the minute');
+      s.clock.at += 2;
+      const before = s.platform.seen.length;
+      assert.equal(await s.via('/responses'), 'platform');
+      assert.equal(asked(s.router).filter((r) => r.url.startsWith('/v1/responses')).length, 2, 'asked again after it');
+      assert.equal(s.platform.seen.length, before + 1, 'and that request reached the platform once');
+      assert.equal(await s.via('/responses'), 'platform');
+      assert.equal(asked(s.router).filter((r) => r.url.startsWith('/v1/responses')).length, 2, 'not at once');
+      // Two minutes the second time, so a router that really has no such path is asked ever less.
+      s.clock.at += ROUTER_REST_MS + 1;
+      assert.equal(await s.via('/responses'), 'platform');
+      assert.equal(asked(s.router).filter((r) => r.url.startsWith('/v1/responses')).length, 2, 'two minutes the second time');
+      s.clock.at += ROUTER_REST_MS;
+      assert.equal(await s.via('/responses'), 'platform');
+      assert.equal(asked(s.router).filter((r) => r.url.startsWith('/v1/responses')).length, 3);
+      assert.equal(await s.via('/messages'), 'router', 'the other paths never left it');
+      assert.equal(s.says.length, 1, 'said once a session');
     } finally {
       await s.close();
     }
@@ -1010,6 +1360,16 @@ test('the variable in the shell names the router for the launch and never reache
     assert.equal(paid.started.length, 0, 'no seat, no relay');
     assert.equal(router.seen.length, 0, 'the router is the seat\'s: a pay as you go launch is not asked');
     assert.equal(paid.calls[0].options.env.BLAST_INFERENCE_ENDPOINT, undefined);
+
+    // A variable somebody forgot, with an address this version does not send to (0.36.2): left
+    // aside with one line, and the session runs through the router the platform names.
+    const stale = await launch('claude', ['-p', 'hi'], { router, setup: (e) => { e.BLAST_INFERENCE_ENDPOINT = 'https://router.example/v1'; } });
+    assert.equal(stale.status, 0, stale.error ? stale.error.message : stale.text);
+    assert.equal(stale.started[0].inference && stale.started[0].inference.endpoint, router.base);
+    assert.match(stale.text, /^blast code: Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to \([^)]+\), so it is not used\.$/m);
+    assert.ok(!stale.text.includes('router.example'), 'the address that was left aside is not printed');
+    assert.equal(counts(router).length, 1, 'one test request, to the router the platform named');
+    assert.equal(stale.calls[0].options.env.BLAST_INFERENCE_ENDPOINT, undefined);
   } finally {
     await router.close();
   }

@@ -34,6 +34,12 @@ import { errorCode } from './seat-signals.js';
 // as the error it is, and the router rests so the rest of the session goes directly. The router
 // is not a second gate: the platform authenticates, enforces the seat and counts, whichever way
 // a request arrives.
+//
+// What says the router works is an answer to a model request, and nothing else (0.36.2, 22 Dec
+// 2026, the review of the lane): a router can take model requests, give no answer, and still
+// answer every count. So a count never clears a failure, a wait without an answer that lasted
+// long is the router's failure whoever ended it, and after two of those with no model answer
+// between them the session stays on the platform.
 
 // The Blast router of each environment a person signs in on. The key is sent there, so this is a
 // list of whole hosts and not a rule about names: a customer's router and the site itself are
@@ -60,7 +66,10 @@ const UPSTREAM_MS = 'x-hyai-route-upstream-ms';
 /** How long the router is left alone after it failed a request, and the most that grows to. */
 export const ROUTER_REST_MS = 60_000;
 export const ROUTER_REST_MAX_MS = 15 * 60_000;
-/** After it said it is full, and after an agent gave up on it before an answer started. */
+/**
+ * After it said it is full, and after an agent gave up on it before an answer started; after a
+ * hang-up it doubles for every next one in a row.
+ */
 export const ROUTER_FULL_MS = 10_000;
 /**
  * How long the start of an answer (its headers) is waited for through the router. The platform
@@ -70,6 +79,15 @@ export const ROUTER_FULL_MS = 10_000;
  * answer is cut at 330 s; a router that took a request and went silent is.
  */
 export const ROUTER_HEADERS_MS = 330_000;
+/**
+ * From when a wait for the start of an answer counts as the router's failure when the agent ends
+ * it. Before it, a hang-up is a person who changed their mind. After a minute without a byte it
+ * is not: the agents give a request a limit of their own (five minutes is common), which runs
+ * out before ROUTER_HEADERS_MS, and a person who waited that long gave up on a silence.
+ */
+export const ROUTER_SILENT_MS = 60_000;
+/** After this many such waits with no model answer between them the session stays on the platform. */
+const SILENCES_MAX = 2;
 const PROBE_MS = 3000;
 // A refusal of the router is a few hundred bytes, written at once.
 const REFUSAL_MAX = 16 * 1024;
@@ -203,18 +221,38 @@ function firstModel(seats) {
  * A router that failed a request rests: it is not asked at all for a minute, two after the next
  * failure in a row, then four, up to a quarter of an hour. After a rest it must answer the free
  * count of the launch (`check`) before it gets a request again, and no request waits for that
- * answer: the one that finds the rest over goes directly and starts the count. `say` gets one
- * line the first time the router fails, once a session.
+ * answer: the one that finds the rest over goes directly and starts the count. A count that
+ * fails is a failure like any other, so the rest that follows is longer. `say` gets one line
+ * the first time the router fails, once a session.
+ *
+ * Only an answer to a model request ends a row of failures (`worked`): the launch's count and
+ * the agent's own counts say that the router is open and reaches the platform, not that it
+ * answers what the session is for. Two waits that ended without an answer (`silent`), with no
+ * model answer between them, and the lane is closed for the session.
+ *
+ * Failures are counted per event and not per request: a request that was already on its way
+ * when a failure was counted was sent before anyone knew, and belongs to that failure. Five
+ * requests in flight when the router dies are one failure. Early hang-ups are counted the same
+ * way among themselves, and hide nothing: a request that waits a long silence out is a failure
+ * also when another request of the same moment was hung up on early.
  */
-function routerLane(endpoint, { say, now, check, headersMs, refusalMs }) {
+function routerLane(endpoint, { say, now, check, headersMs, refusalMs, silentMs }) {
   let restUntil = 0;
   let mustCheck = false;
   let checking = null;
-  let strikes = 0;
+  let strikes = 0; // failures in a row
+  let silences = 0; // of those, the waits that ended without an answer
+  let hangUps = 0; // early hang-ups in a row
+  let failedAt = -Infinity; // when a failure was last counted
+  let hungUpAt = -Infinity; // and an early hang-up
+  let closed = false;
   let said = false;
-  // Paths this router answered 404 or 405 on: they stay on the platform for the session.
-  const off = new Set();
-  const rest = () => Math.min(ROUTER_REST_MS * 2 ** Math.max(0, strikes - 1), ROUTER_REST_MAX_MS);
+  // Paths this router answered 404 or 405 on: how often in a row, and until when they stay on the platform.
+  const off = new Map();
+  const grown = (first, times) => Math.min(first * 2 ** Math.max(0, times - 1), ROUTER_REST_MAX_MS);
+  const restFor = (ms) => {
+    restUntil = Math.max(restUntil, now() + ms);
+  };
   const tell = (why) => {
     if (said) return;
     said = true;
@@ -227,7 +265,11 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs }) {
       .then((ok) => ok === true, () => false)
       .then((ok) => {
         if (ok) mustCheck = false;
-        else restUntil = now() + rest();
+        else {
+          strikes += 1;
+          failedAt = now();
+          restFor(grown(ROUTER_REST_MS, strikes));
+        }
         checking = null;
       });
   };
@@ -235,10 +277,14 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs }) {
     endpoint,
     headersMs,
     refusalMs,
+    silentMs,
+    now,
     /** The router's address for this request, or null: not a request it serves, or it is resting. */
     target(method, url) {
       const served = method === 'POST' ? SERVED.exec(String(url)) : null;
-      if (!served || off.has(served[1]) || now() < restUntil) return null;
+      if (!served || closed || now() < restUntil) return null;
+      const gone = off.get(served[1]);
+      if (gone && now() < gone.until) return null;
       if (mustCheck) {
         recheck();
         return null;
@@ -247,29 +293,55 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs }) {
     },
     /** The count that is on its way after a rest, if any (the tests wait for it). */
     checked: () => checking || Promise.resolve(),
-    /** An answer came through: the router works. */
-    worked() {
+    /** An answer on this path came through: the router has it, and a model answer says it works. */
+    worked(path) {
+      off.delete(path);
+      if (path === COUNT) return;
       strikes = 0;
+      silences = 0;
+      hangUps = 0;
     },
-    /** The router failed a request: it rests, must pass the count again, and the person hears it once. */
-    failed(why) {
-      strikes += 1;
-      restUntil = now() + rest();
+    /**
+     * The router failed a request that was sent at `sentAt`: it rests, must pass the count
+     * again, and the person hears it once. `silent`: the request was taken and no answer came.
+     */
+    failed(why, { sentAt = now(), silent = false } = {}) {
+      if (sentAt > failedAt) {
+        strikes += 1;
+        if (silent) silences += 1;
+        failedAt = now();
+      }
+      restFor(grown(ROUTER_REST_MS, strikes));
       mustCheck = true;
+      if (silences >= SILENCES_MAX) closed = true;
       tell(why);
     },
     /** The router is full: left alone for a few seconds. Nothing is wrong with it, so nothing is said or checked. */
     full() {
-      restUntil = Math.max(restUntil, now() + ROUTER_FULL_MS);
+      restFor(ROUTER_FULL_MS);
     },
-    /** The agent gave up before an answer started: a short rest and the count, without a word. */
-    gaveUp() {
-      restUntil = Math.max(restUntil, now() + ROUTER_FULL_MS);
+    /**
+     * The agent gave up early, before an answer started: a short rest and the count, without a
+     * word. It may be a person who changed their mind, so the router is not called broken; a
+     * router that is hung up on again and again is left alone twice as long each time.
+     */
+    gaveUp(sentAt = now()) {
+      if (sentAt > Math.max(failedAt, hungUpAt)) {
+        hangUps += 1;
+        hungUpAt = now();
+      }
+      restFor(grown(ROUTER_FULL_MS, hangUps));
       mustCheck = true;
     },
-    /** This router does not have this path: its requests stay on the platform. */
-    without(path, why) {
-      off.add(path);
+    /**
+     * This router does not have this path: its requests stay on the platform for a minute, two
+     * the next time in a row, up to a quarter of an hour. Not for the session: what answered
+     * may have been the ingress while the router restarted.
+     */
+    without(path, why, sentAt = now()) {
+      const was = off.get(path) || { times: 0, until: 0 };
+      const times = was.times + (sentAt >= was.until ? 1 : 0);
+      off.set(path, { times, until: Math.max(was.until, now() + grown(ROUTER_REST_MS, times)) });
       tell(`${why} on ${path}`);
     },
   };
@@ -287,16 +359,29 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs }) {
  * It exists to run a real session through production's router before the platform's flag names
  * it, so it is read for a sign-in at hostyourai.com (and on this machine, for the tests) and
  * nowhere else. Empty is not set; any other text is taken as it is, like the platform's field.
+ * A variable that is not read or names an address this version does not send to is left aside
+ * with one line, and the platform's own answer decides: once the platform names the router, a
+ * forgotten variable does not keep a session off it (0.36.2).
  */
-export async function chooseInference({ baseUrl, key, me, seats = [], fetchImpl = undefined, say = () => {}, now = Date.now, timeoutMs = undefined, override = undefined, headersMs = ROUTER_HEADERS_MS, refusalMs = REFUSAL_MS }) {
-  const own = typeof override === 'string' && override !== '';
+export async function chooseInference({ baseUrl, key, me, seats = [], fetchImpl = undefined, say = () => {}, now = Date.now, timeoutMs = undefined, override = undefined, headersMs = ROUTER_HEADERS_MS, refusalMs = REFUSAL_MS, silentMs = ROUTER_SILENT_MS }) {
+  const named = inferenceEndpoint(baseUrl, me);
+  const theirs = Boolean(named.endpoint || named.refused);
+  const end = theirs ? 'so it is not used.' : 'so this session runs directly at HostYourAI, as before.';
+  let own = typeof override === 'string' && override !== '';
+  let mine = null;
   if (own && !readsOverride(baseUrl)) {
-    say('Blast: BLAST_INFERENCE_ENDPOINT is only read for a sign-in at hostyourai.com, so this session runs directly at HostYourAI, as before.');
-    return null;
+    say(`Blast: BLAST_INFERENCE_ENDPOINT is only read for a sign-in at hostyourai.com, ${end}`);
+    own = false;
+  } else if (own) {
+    mine = inferenceEndpoint(baseUrl, { inference_endpoint: override });
+    if (mine.refused) {
+      say(`Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to (${mine.refused}), ${end}`);
+      own = false;
+    }
   }
-  const { endpoint, refused } = inferenceEndpoint(baseUrl, own ? { inference_endpoint: override } : me);
+  const { endpoint, refused } = own ? mine : named;
   if (refused) {
-    say(`Blast: ${own ? 'BLAST_INFERENCE_ENDPOINT names' : 'HostYourAI named'} a Blast router this version does not send to (${refused}), so this session runs directly at HostYourAI, as before.`);
+    say(`Blast: HostYourAI named a Blast router this version does not send to (${refused}), so this session runs directly at HostYourAI, as before.`);
     return null;
   }
   const model = endpoint ? firstModel(seats) : null;
@@ -308,7 +393,7 @@ export async function chooseInference({ baseUrl, key, me, seats = [], fetchImpl 
     return null;
   }
   if (own) say('Blast: this session goes through the Blast router named in BLAST_INFERENCE_ENDPOINT.');
-  return routerLane(endpoint, { say, now, check: () => probe().then((r) => r.ok), headersMs, refusalMs });
+  return routerLane(endpoint, { say, now, check: () => probe().then((r) => r.ok), headersMs, refusalMs, silentMs });
 }
 
 /**
@@ -460,10 +545,15 @@ function failure(why) {
  * is the agent's: the platform's answer through the router, the router's own verdict, or an
  * error when there is nothing to pass on (the connection broke, a redirect, no answer within
  * `lane.headersMs`). After a failure the router rests, so the agent's own retry goes directly.
+ *
+ * A wait for the start of an answer that ends without one is the router's failure when it lasted
+ * `lane.silentMs` or longer, whoever ended it: the lane's own limit, or the agent's.
  */
 export async function sendOnSeat(lane, url, platform, send, opts) {
   const target = lane ? lane.target(opts.method, url) : null;
   if (!target) return send(platform, opts);
+  const path = SERVED.exec(String(url))[1];
+  const sentAt = lane.now();
   const agent = opts.signal || null;
   const hungUp = () => Boolean(agent && agent.aborted);
   // The agent's hang-up still closes the request, before and after the answer started; the wait
@@ -474,46 +564,53 @@ export async function sendOnSeat(lane, url, platform, send, opts) {
     else agent.addEventListener('abort', () => cut.abort(), { once: true });
   }
   let late = false;
+  let long = false;
   const timer = setTimeout(() => {
     late = true;
     cut.abort();
   }, lane.headersMs);
+  const silence = setTimeout(() => {
+    long = true;
+  }, lane.silentMs);
   let got;
   try {
     got = await send(target, { ...opts, signal: cut.signal });
   } catch (err) {
     if (late) {
-      lane.failed('no answer in time');
+      lane.failed('no answer in time', { sentAt, silent: true });
       throw failure('no answer in time');
     }
-    // The agent gave up while the router was silent: its next request does not wait there again.
+    // The agent gave up while the router was silent: its next request does not wait there
+    // again. After a long wait that is no change of mind, it is a router that gave no answer.
     if (hungUp()) {
-      lane.gaveUp();
+      if (long) lane.failed('no answer in time', { sentAt, silent: true });
+      else lane.gaveUp(sentAt);
       throw err;
     }
-    lane.failed(netCode(err) || 'no answer');
+    lane.failed(netCode(err) || 'no answer', { sentAt });
     if (neverSent(err)) return send(platform, opts);
     throw err;
   } finally {
     clearTimeout(timer);
+    clearTimeout(silence);
   }
-  const verdict = await verdictOf(got, { count: SERVED.exec(String(url))?.[1] === COUNT, refusalMs: lane.refusalMs });
+  const verdict = await verdictOf(got, { count: path === COUNT, refusalMs: lane.refusalMs });
   if (hungUp()) {
     if (verdict.pass) verdict.pass.destroy();
     throw Object.assign(new Error('the agent hung up'), { code: 'ABORT_ERR' });
   }
   if (verdict.broken) {
-    lane.failed(verdict.broken);
+    lane.failed(verdict.broken, { sentAt });
     throw failure(verdict.broken);
   }
   if (verdict.pass) {
-    if (verdict.failed) lane.failed(verdict.failed);
-    else if (verdict.worked) lane.worked();
+    if (verdict.failed) lane.failed(verdict.failed, { sentAt });
+    else if (verdict.worked) lane.worked(path);
     return verdict.pass;
   }
   const { direct } = verdict;
-  if (direct.path) lane.without(SERVED.exec(String(url))[1], direct.why);
-  else if (direct.check) lane.failed(direct.why);
+  if (direct.path) lane.without(path, direct.why, sentAt);
+  else if (direct.check) lane.failed(direct.why, { sentAt });
   else if (direct.restMs) lane.full();
   return send(platform, opts);
 }

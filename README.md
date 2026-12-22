@@ -432,6 +432,10 @@ On a seat:
   connection, or a refusal at the router's own door). Any other failure comes
   back to your agent as the error it is, the router is left alone for a
   minute or more, and the session goes on directly at HostYourAI meanwhile.
+  Only an answer to a model request brings the router back for good: after
+  two waits of a minute or longer that ended without an answer, with no
+  answer of a model between them, the session stays directly at HostYourAI
+  until it ends.
   The model list, telemetry, the seat lookup and the end of the session
   always go to HostYourAI directly. If your network allows hosts by name,
   allow both `hostyourai.com` and `blast.route.hostyourai.com`. Your key is
@@ -441,7 +445,9 @@ On a seat:
   shell a seat session goes through the router before HostYourAI names it.
   The variable is read from the environment blast was started with, never
   from a file, only for a sign-in at hostyourai.com, and your agent does not
-  inherit it; the start says when it is used.
+  inherit it; the start says when it is used. A variable with another
+  address is left aside with one line: once HostYourAI names the router, its
+  own answer decides.
 - When Blast moves your plan to another model, the start says so once, with a
   link to what changed.
 - The session never runs pay as you go by accident. It does not start when the

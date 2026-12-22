@@ -13,6 +13,39 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.36.2] - 2026-12-22
+
+### Changed
+- A Blast router that takes your agent's requests and gives no answer no
+  longer keeps getting them. A wait of a minute or longer for the start of an
+  answer that ends without one counts as the router failing, also when your
+  agent ended the wait itself (agents give a request a limit of their own,
+  five minutes is common). After two such waits with no answer of a model
+  between them, the session stays directly at HostYourAI until it ends. You
+  read one line the first time. In 0.36.1 an agent that ended the wait itself
+  was sent back to the same router after ten seconds, again and again.
+- Only an answer to a model request shows that the router works again. A
+  token count that comes back right, the test request's or your agent's own,
+  no longer shortens the time the router is left alone.
+- A request you or your agent stop early, before an answer started, is still
+  nothing to report. When it happens again and again with no answer of a
+  model between them, the router is left alone twice as long each time: ten
+  seconds, twenty, forty, up to a quarter of an hour.
+- Requests that were on their way at the moment the router failed count as
+  one failure. The router is asked again after a minute; in 0.36.1 five such
+  requests left it alone for a quarter of an hour.
+- A test request that fails after a rest makes the next rest longer, like a
+  failed request does: one minute, two, four, up to a quarter of an hour.
+  0.36.1 asked every minute.
+- A path the router answered 404 or 405 on stays at HostYourAI for a minute,
+  two the next time in a row, up to a quarter of an hour, and no longer for
+  the whole session: what answered may have been the door in front of a
+  router that was restarting.
+- `BLAST_INFERENCE_ENDPOINT` no longer keeps a session off the router once
+  HostYourAI names it. A variable with an address blast does not send to, or
+  one set where it is not read, is left aside with one line, and HostYourAI's
+  own answer decides. Nothing is sent to the address that was left aside.
+
 ## [0.36.1] - 2026-12-21
 
 ### Changed
