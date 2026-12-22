@@ -17,7 +17,7 @@ Other agents
   hyai run chatgpt      the ChatGPT app (Mac), next to your own; old chats: hyai chatgpt import <export.zip>
   hyai run claude-desktop   the Claude app (Mac), next to your own, on your team's Claude models
   hyai run opencode     the same in OpenCode
-  hyai run pi           the same in Pi
+  hyai run pi           the same in Pi (and in omp: hyai run omp)
   hyai run hermes       the same in Hermes Agent, with your own Hermes config
   hyai run agy          the same in Antigravity CLI
   hyai run deepseek     DeepSeek Harness in the browser or headless

@@ -395,7 +395,7 @@ async function startAgent(name, givenArgs, {
  */
 async function launchEndpoint(endpoint, adapter, args, { env, err, spawnImpl, fetchImpl, cwd, styled = false }) {
   if (typeof adapter.prepareCompositeLaunch === 'function' || ['agy', 'chatgpt', 'claude-desktop', 'deepseek', 'conductor'].includes(adapter.id)) {
-    throw new UserError(`${adapter.displayName} does not run on your own endpoint. On it: claude, codex, opencode, pi or hermes. Back to HostYourAI: hyai login`);
+    throw new UserError(`${adapter.displayName} does not run on your own endpoint. On it: claude, codex, opencode, pi, omp or hermes. Back to HostYourAI: hyai login`);
   }
   const bin = adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);

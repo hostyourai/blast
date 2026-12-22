@@ -630,6 +630,7 @@ blast run claude-desktop                # Claude Desktop on macOS, on your team'
 blast run codex exec "fix the failing test"
 blast run opencode                      # the same as blast code
 blast run pi                            # Pi, with your own Pi setup and the router's models on top
+blast run omp --pay-as-you-go           # omp (oh-my-pi), the same way; not on a Blast seat yet
 blast run hermes                        # Hermes Agent, with your own Hermes config
 blast run deepseek                      # DeepSeek Harness in the browser
 blast run conductor                     # Conductor on macOS
@@ -776,6 +777,41 @@ you trust with it.
   router still logs every request.
 - Every model's context window is the one the router states for it, Autopilot
   included. A router that states none for a model leaves Pi on 131,072 tokens.
+
+### omp
+
+[omp](https://github.com/can1357/oh-my-pi) (oh-my-pi, MIT, runs on Bun) runs as
+your own omp, the way Pi does: `hyai run omp` and `blast run omp` load your own
+`~/.omp/agent` (config, models, extensions, MCP servers, logins, sessions)
+and add the router as one provider, `hostyourai`, for that session. It runs
+with a key (pay as you go, a team router) and on your own endpoint (`blast
+login -e`). It does **not** run on a Blast seat yet: `blast run omp` there stops
+with one line that points at `--pay-as-you-go`.
+
+Nothing is written into `~/.omp`. For each launch blast writes one small
+extension file in its cache (`~/.cache/hyai/omp/hyai-router-<id>.js`), starts
+omp with `omp -e <that file> --model hostyourai/<main model>` and removes the file
+when omp exits. The key is not in the file: the extension reads
+`HYAI_API_KEY` (an own endpoint's `HYAI_ENDPOINT_KEY`) from omp's environment.
+
+- Your own choice wins: with `--model`, `--models`, `--provider` or `--preset`
+  blast adds the provider and leaves the model to you, and a session you
+  continue (`-c`, `--resume`, `--session`, `--fork`) keeps its model.
+- omp's own commands run as typed: `blast run omp config`, `blast run omp
+  plugin install <name>`, `blast run omp login`.
+- The thinking level you pick in omp is sent to the router as
+  `reasoning_effort` for every model the router names effort values for; other
+  models are listed without a thinking block.
+- Every request names omp (`User-Agent: omp/<version> (hyai-code/<version>)`)
+  and carries the launch id. blast does not connect omp to the router's session
+  telemetry; the router still logs every request.
+- omp asks a provider's address a few GET questions, with the key, to learn
+  what serves it (`/models`, `/live`, `/version`, ...) and remembers the answer
+  for a while; an answer it does not recognise is asked again about once a day.
+  omp has no switch for that on a provider an extension adds.
+- `blast run omp acp` is a session on the router too. A plugin verb omp answers
+  with a hint (`list`, `remove`, `upgrade`, ...) goes to omp as typed.
+- Not in this release: the live budget line, `blast fix omp`, and a Blast seat.
 
 ### Hermes Agent
 

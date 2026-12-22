@@ -328,12 +328,12 @@ const OWN_SESSION = ['-c', '--continue', '-r', '--resume', '--session', '--fork'
 const NO_SESSION = ['--list-models', '--export', '--help', '-h', '--version', '-v'];
 
 /** The arguments before `--`: after it everything is the prompt. */
-function flagsOf(args) {
+export function flagsOf(args) {
   const end = args.indexOf('--');
   return end === -1 ? args : args.slice(0, end);
 }
 
-function hasFlag(args, names) {
+export function hasFlag(args, names) {
   return flagsOf(args).some((a) => names.some((n) => a === n || a.startsWith(`${n}=`)));
 }
 
@@ -356,13 +356,14 @@ export function sessionArgs(args, { extension, model }) {
 }
 
 /**
- * Writes this launch's extension into hyai's cache: a new file of its own (Pi runs it as code), in
- * a directory only this user may write, and never through a link.
+ * Writes this launch's extension into hyai's cache: a new file of its own (the agent runs it as
+ * code), in a directory only this user may write, and never through a link. `agent` names the
+ * agent in the refusal line (omp loads the same kind of file).
  */
-function writeExtension(dir, text) {
+export function writeExtension(dir, text, agent = 'Pi') {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (fs.lstatSync(dir).isSymbolicLink()) {
-    throw new UserError(`${dir} is a link to another place, so hyai does not write Pi's extension there. Remove it and run the command again.`);
+    throw new UserError(`${dir} is a link to another place, so hyai does not write ${agent}'s extension there. Remove it and run the command again.`);
   }
   fs.chmodSync(dir, 0o700);
   const file = path.join(dir, `hyai-router-${process.pid}-${crypto.randomBytes(6).toString('hex')}.js`);

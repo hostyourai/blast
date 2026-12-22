@@ -13,6 +13,21 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-22
+
+### Added
+- `hyai run omp` and `blast run omp` start omp (oh-my-pi) on your own omp
+  setup with the router added as the provider `hostyourai` for the session:
+  on a key (pay as you go, a team router) and on your own endpoint
+  (`blast login -e`). The router's thinking levels are offered where it names
+  them, the start model is the router's main model, omp's own commands run as
+  typed, and every request names omp and its version. A Blast seat is not
+  carried yet: `blast run omp` there stops with one line that points at
+  `--pay-as-you-go`.
+
+### Changed
+- `hyai help` shows omp on the line of Pi's to stay one screen.
+
 ## [0.36.2] - 2026-12-22
 
 ### Changed
