@@ -30,11 +30,12 @@ import { machineId } from '../machine.js';
 import { SEAT_ONE_MACHINE, blastPage, oneMachineLine, routerLine, seatSignals } from '../seat-signals.js';
 import { busyNotice } from '../busy.js';
 import { modelSwitchFor } from '../model-switch.js';
-import { NO_AGENT, getSeatLine, pickAgent, signInFirst } from '../first-run.js';
+import { NO_AGENT, getSeatLine, offerAgent, pickAgent, signInFirst } from '../first-run.js';
 import { ENDPOINT_KEY_ENV, NO_KEY, activeEndpoint, endpointEnv, endpointKey, endpointKeyFrom, endpointModels } from '../endpoint.js';
 import { toolBudgetOn } from '../launch-profile.js';
 import { ensureLink } from '../link.js';
-import { CHANGE, seatFirst, seatName, takeTeamRouter } from '../seat-first.js';
+import { CHANGE, SEAT_ONLY, seatFirst, seatName, takeSeatOnly, takeTeamRouter } from '../seat-first.js';
+import { offerSeatProvider } from '../t3-seat.js';
 import { firstSignIn, freshMachine, introLine, seatLookup, startForLaunch } from '../blast-use.js';
 import { agentName as nameOfAgent } from '../blast-questions.js';
 import { chooseInference } from '../blast-router.js';
@@ -138,9 +139,11 @@ async function startAgent(name, givenArgs, {
   // The blast:// link for Fix my setup on the Blast page (link.js): set up once, at a person's start.
   linkImpl = ensureLink,
   // The questions of what blast starts, at the first sign-in on this machine (blast-use.js).
-  choose = (question) => askLine(question, { input, output: err }),
+  choose = (question, opts) => askLine(question, { ...opts, input, output: err }),
   // The person's own BLAST_INFERENCE_ENDPOINT, as launchAgent read it from the process environment.
   routerNamed = undefined,
+  // What installs a coding agent on a machine without one (first-run.js): hyai's installer.
+  agentSetup,
 }, reserveDesktop = null) {
   // Under its second name, on a terminal: the Blast logo before the session (blast-logo.js), and on
   // a colour terminal the start in aligned lines instead of the sentence (blast-look.js).
@@ -152,14 +155,18 @@ async function startAgent(name, givenArgs, {
   const { args: paidArgs, payAsYouGo: payAsYouGoTyped } = takePayAsYouGo(sessionArgs);
   let payAsYouGo = payAsYouGoTyped;
   // --team-router is blast's own word (seat-first.js): this launch on the team router's sign-in, not on a Blast seat.
-  const { args: typedArgs, teamRouter } = takeTeamRouter(paidArgs);
+  const { args: routedArgs, teamRouter } = takeTeamRouter(paidArgs);
+  // --seat-only too (seat-first.js): this launch runs on a Blast seat or not at all.
+  const { args: typedArgs, seatOnly: seatNeeded } = takeSeatOnly(routedArgs);
   let args = typedArgs;
   // Keep the child's shell overrides fixed too. Managed commands already have a copy.
   if (!env[ORGANISATION]) env = copyShell(env);
   // Bare blast uses the chosen agent or the first installed one.
   const blastStart = program === 'blast' && isSession(args);
   let agentName = name || (blastStart ? pickAgent(env) : null);
-  if (blastStart && !agentName) throw new UserError(NO_AGENT, 127);
+  // A machine without a coding agent: at a terminal blast offers to install one and goes on
+  // (first-run.js); a pipe or a script gets the line that says how.
+  if (blastStart && !agentName) agentName = await offerAgent({ env, interactive, write: (text) => err.write(text), ask: choose, setup: agentSetup });
   // The first sign-in on this machine (blast-use.js): the browser, then once the questions of what
   // blast starts, before anything below reads the agent, the start or the model. Not when this
   // launch names its agent or gives the agent arguments: those win for the run and store nothing.
@@ -185,11 +192,11 @@ async function startAgent(name, givenArgs, {
   const lookup = seatLookup({ env, fetchImpl, sleep: seatLookupSleep });
   // blast use (blast-use.js): the start chosen for blast on this machine. hyai never reads it; a
   // desktop app keeps its own sign-in.
-  const use = blastStart && !reserveDesktop ? await startForLaunch({ env, payAsYouGo, teamRouter, lookup, say: sayStart }) : null;
+  const use = blastStart && !reserveDesktop ? await startForLaunch({ env, payAsYouGo, teamRouter, seatOnly: seatNeeded, lookup, say: sayStart }) : null;
   const picked = use && use.start;
   if (picked && picked.payAsYouGo) payAsYouGo = true;
   // Your own endpoint (endpoint.js): no sign-in, no seat, no telemetry, and no HostYourAI key.
-  const endpoint = picked ? picked.endpoint || null : activeEndpoint(env);
+  const endpoint = picked ? picked.endpoint || null : seatNeeded ? null : activeEndpoint(env);
   if (endpoint) {
     if (blastStart && !picked) sayStart(`On your own endpoint at ${endpoint} · ${CHANGE}`);
     const adapter = getAdapter(agentName || loadSettings(env).agent);
@@ -214,6 +221,7 @@ async function startAgent(name, givenArgs, {
   }
   if (first && first.line && !use?.quiet) sayStart(first.line);
   const kind = routerKind(settings.base_url);
+  if (seatNeeded && kind !== HOSTYOURAI) throw offSeat();
   // A team router says what this key gives each agent, and the notice its team or company wants
   // shown before every session (one GET /api/me). The notice comes first, before anything starts.
   const found = kind === OWN ? signIn : null;
@@ -238,7 +246,7 @@ async function startAgent(name, givenArgs, {
     : (launch, telemetry, ownLogin = false) => onBoard(launch, { agent: chosen.id, baseUrl: settings.base_url, key: found.key, telemetry, err, fetchImpl, gitImpl, cwd, ownLogin, input });
   // The team gateway belongs to the sign-in that supplied /api/me.
   const mcp = found ? mcpFrom(me, settings.base_url) : null;
-  if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, agent: name, seatLookupSleep, program, seatRelayImpl, routerNamed });
+  if (typeof chosen.prepareCompositeLaunch === 'function') return launchComposite(chosen, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me, mcp, payAsYouGo, seatNeeded, agent: name, seatLookupSleep, program, seatRelayImpl, routerNamed });
   const seatCapable = typeof chosen.prepareSeatLaunch === 'function';
   // An agent with a login of its own on a team router: read the route before the start.
   const access = seatCapable && kind === OWN ? accessFrom(me) : null;
@@ -268,6 +276,7 @@ async function startAgent(name, givenArgs, {
   const listed = await planSession({ env, fetchImpl, seats, signIn });
   // Under blast a session without a seat is pay as you go: only on purpose (after the model list,
   // so a key the router does not take hears why from it).
+  if (seatNeeded && !telemetry.session) throw offSeat();
   if (program === 'blast' && !payAsYouGo) stopWithoutSeat(blast, signIn.settings, name);
   const adapter = chosen;
 
@@ -607,6 +616,11 @@ function stopWithoutSeat({ seats, me, absent = false, payAsYouGo = false }, sett
   throw new UserError(`${why}, so nothing started: a session would be pay as you go from your credits. ${onPurpose(agent)}`);
 }
 
+/** The stop of a --seat-only start that has no seat to run on (seat-first.js). */
+function offSeat() {
+  return new UserError(`This start is for a Blast seat only (${SEAT_ONLY}), and this sign-in has none, so nothing started. Your sign-in and seats: blast whoami`);
+}
+
 /** The end of a line that stops a launch which would be paid per token: how to start it so on purpose. */
 function onPurpose(agent) {
   return `Pay as you go on purpose: ${payAsYouGoCommand(agent)}`;
@@ -788,7 +802,7 @@ export async function codexVoice({ baseUrl, key, env, relayImpl = startCodexVoic
  * runs on the router's models. The router plan is needed when one of them runs on the router;
  * with every agent on its own login a router without usable rows still starts.
  */
-async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me = null, mcp = null, payAsYouGo = false, agent = null, seatLookupSleep, program = 'hyai', seatRelayImpl = startSeatRelay, routerNamed = undefined }) {
+async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fetchImpl, desktopImpl, input, appRunImpl, me = null, mcp = null, payAsYouGo = false, seatNeeded = false, agent = null, seatLookupSleep, program = 'hyai', seatRelayImpl = startSeatRelay, routerNamed = undefined }) {
   const { key, settings } = signIn;
   const bin = adapter.findBinary(env);
   if (!bin) throw new UserError(adapter.installHint, 127);
@@ -809,6 +823,7 @@ async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fet
   // Read with the key and the router this launch runs on (read at the top), never a later one.
   const blast = await withBlastSession(telemetryFor({ settings, env, baseUrl: settings.base_url }), { settings, key, fetchImpl, payAsYouGo, agent: agent || adapter.id, sleep: seatLookupSleep, env, routerNamed, say: (line) => err.write(`hyai code: ${line}\n`) });
   const { telemetry, seats, me: blastMe, note: lookupNote } = blast;
+  if (seatNeeded && !telemetry.session) throw offSeat();
   if (program === 'blast' && !payAsYouGo) stopWithoutSeat(blast, settings, agent || adapter.id);
   // A plain `hyai run t3` on a Mac with the T3 Code app: HostYourAI as a provider in the app's own
   // settings when the user says yes; otherwise the server runs here without a browser tab and the
@@ -816,12 +831,13 @@ async function launchComposite(adapter, signIn, args, { env, err, spawnImpl, fet
   const app = typeof adapter.findDesktopApp === 'function' ? adapter.findDesktopApp(env) : null;
   const inApp = typeof adapter.opensInApp === 'function' && adapter.opensInApp(args, app);
   const offer = (plan, t) => offerAppProviders(adapter, { app, plan, key, baseUrl: settings.base_url, env, err, telemetry: t, input, runImpl: appRunImpl });
+  // On a seat the app gets a provider that starts blast itself (t3-seat.js): it holds no key and
+  // runs on nothing but the seat. The providers with the router key in them (offerAppProviders)
+  // stay in the app and would be paid per token, so a seat holder gets those only with
+  // --pay-as-you-go, never through the stored opt-in (second read of 18 Dec 2026).
   if (inApp && seats.length > 0) {
-    // The app keeps the providers hyai adds, long after this launch, where they would be paid per
-    // token: a seat holder gets them only with --pay-as-you-go, never through the stored opt-in
-    // (second read of 18 Dec 2026: the opt-in is for no seat). This launch runs on the seat, as
-    // an environment the app shows.
-    err.write(`hyai code: Blast: T3 Code's app keeps the providers hyai adds after this session, where they would be paid per token, so this session runs on your seat as an environment in the app instead. Providers in the app, pay as you go: ${payAsYouGoCommand(adapter.id)}\n`);
+    const added = await offerSeatProvider({ adapter, app, env, err, input, runImpl: appRunImpl });
+    if (added !== null) return added;
   }
   const planWith = (given) => {
     const made = planSession({ env, fetchImpl, seats: given, signIn });

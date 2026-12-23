@@ -40,6 +40,14 @@ import { errorCode } from './seat-signals.js';
 // answer every count. So a count never clears a failure, a wait without an answer that lasted
 // long is the router's failure whoever ended it, and after two of those with no model answer
 // between them the session stays on the platform.
+//
+// And what the session is for is a streamed answer that arrives whole (0.36.3, 22 Dec 2026, the
+// independent read of 0.36.2): a router can answer some requests and stay silent on others, or
+// start every answer and break it off. So an answer that started and did not arrive (it broke
+// off, or it stopped coming and the agent left it after a long wait) counts like a wait without
+// an answer, and a 2xx says the router works only once it has ended. One answer that did not
+// arrive is forgotten only when a stream arrived whole after it and a quarter of an hour has
+// passed; a second one before that keeps the session on the platform.
 
 // The Blast router of each environment a person signs in on. The key is sent there, so this is a
 // list of whole hosts and not a rule about names: a customer's router and the site itself are
@@ -86,8 +94,14 @@ export const ROUTER_HEADERS_MS = 330_000;
  * out before ROUTER_HEADERS_MS, and a person who waited that long gave up on a silence.
  */
 export const ROUTER_SILENT_MS = 60_000;
-/** After this many such waits with no model answer between them the session stays on the platform. */
+/** After this many answers that did not arrive, with none of them forgotten, the session stays on the platform. */
 const SILENCES_MAX = 2;
+/**
+ * How long an answer that did not arrive counts, also when streams arrived whole after it: a
+ * router that loses one answer in a few is left at the second, and a connection that broke once
+ * this morning is not held against the router this afternoon.
+ */
+export const ROUTER_FORGET_MS = 15 * 60_000;
 const PROBE_MS = 3000;
 // A refusal of the router is a few hundred bytes, written at once.
 const REFUSAL_MAX = 16 * 1024;
@@ -227,8 +241,11 @@ function firstModel(seats) {
  *
  * Only an answer to a model request ends a row of failures (`worked`): the launch's count and
  * the agent's own counts say that the router is open and reaches the platform, not that it
- * answers what the session is for. Two waits that ended without an answer (`silent`), with no
- * model answer between them, and the lane is closed for the session.
+ * answers what the session is for. Two answers that did not arrive (`silent`: a wait that ended
+ * without one, an answer that broke off or stopped coming) and the lane is closed for the
+ * session, unless the first is forgotten: a stream arrived whole after it (`delivered`) and it
+ * is `ROUTER_FORGET_MS` or longer ago. A small answer between them changes nothing (it shows
+ * what a count shows), and neither does a whole stream a few minutes after a loss.
  *
  * Failures are counted per event and not per request: a request that was already on its way
  * when a failure was counted was sent before anyone knew, and belongs to that failure. Five
@@ -241,12 +258,17 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs, silentMs 
   let mustCheck = false;
   let checking = null;
   let strikes = 0; // failures in a row
-  let silences = 0; // of those, the waits that ended without an answer
+  let silences = 0; // the answers that did not arrive and are not forgotten
+  let silentAt = -Infinity; // when the last of them was counted
+  let wholeSince = false; // and whether a stream arrived whole after it
   let hangUps = 0; // early hang-ups in a row
   let failedAt = -Infinity; // when a failure was last counted
   let hungUpAt = -Infinity; // and an early hang-up
   let closed = false;
   let said = false;
+  // Every failure and early hang-up, numbered: a count that was on its way while one came saw the
+  // router from before it, so its 200 does not clear the count that failure asks for (0.38.0).
+  let fails = 0;
   // Paths this router answered 404 or 405 on: how often in a row, and until when they stay on the platform.
   const off = new Map();
   const grown = (first, times) => Math.min(first * 2 ** Math.max(0, times - 1), ROUTER_REST_MAX_MS);
@@ -260,12 +282,14 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs, silentMs 
   };
   const recheck = () => {
     if (checking) return;
+    const asOf = fails;
     checking = Promise.resolve()
       .then(check)
       .then((ok) => ok === true, () => false)
       .then((ok) => {
-        if (ok) mustCheck = false;
-        else {
+        if (ok) {
+          if (fails === asOf) mustCheck = false;
+        } else {
           strikes += 1;
           failedAt = now();
           restFor(grown(ROUTER_REST_MS, strikes));
@@ -293,23 +317,41 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs, silentMs 
     },
     /** The count that is on its way after a rest, if any (the tests wait for it). */
     checked: () => checking || Promise.resolve(),
-    /** An answer on this path came through: the router has it, and a model answer says it works. */
-    worked(path) {
+    /**
+     * An answer on this path came through: the router has it, and a model answer says it works.
+     * `delivered`: it was a stream and it came whole, which is what a session is for. Only that,
+     * and time, lets an answer that did not arrive be forgotten (`failed`).
+     */
+    worked(path, { delivered = false } = {}) {
       off.delete(path);
       if (path === COUNT) return;
       strikes = 0;
-      silences = 0;
       hangUps = 0;
+      if (delivered) wholeSince = true;
     },
     /**
      * The router failed a request that was sent at `sentAt`: it rests, must pass the count
-     * again, and the person hears it once. `silent`: the request was taken and no answer came.
+     * again, and the person hears it once. `silent`: the request was taken and its answer did
+     * not arrive (none came, or it started and broke off or stopped). Requests that were on
+     * their way when a failure was counted are one failure, and those that waited in the same
+     * silence are one answer that did not arrive: each has its own moment (0.36.3), so a wait
+     * is not lost because something else failed first.
      */
     failed(why, { sentAt = now(), silent = false } = {}) {
+      fails += 1;
       if (sentAt > failedAt) {
         strikes += 1;
-        if (silent) silences += 1;
         failedAt = now();
+      }
+      // An answer that did not arrive is counted for itself, also when it belongs to a failure
+      // that was counted first (a small request refused at once while the turn next to it waits
+      // on). Requests sent before the last one was counted waited in the same silence: one.
+      if (silent && sentAt > silentAt) {
+        // The one before is forgotten: a stream arrived whole after it, and it is long ago.
+        if (wholeSince && now() - silentAt >= ROUTER_FORGET_MS) silences = 0;
+        silences += 1;
+        silentAt = now();
+        wholeSince = false;
       }
       restFor(grown(ROUTER_REST_MS, strikes));
       mustCheck = true;
@@ -326,6 +368,7 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs, silentMs 
      * router that is hung up on again and again is left alone twice as long each time.
      */
     gaveUp(sentAt = now()) {
+      fails += 1;
       if (sentAt > Math.max(failedAt, hungUpAt)) {
         hangUps += 1;
         hungUpAt = now();
@@ -361,7 +404,9 @@ function routerLane(endpoint, { say, now, check, headersMs, refusalMs, silentMs 
  * nowhere else. Empty is not set; any other text is taken as it is, like the platform's field.
  * A variable that is not read or names an address this version does not send to is left aside
  * with one line, and the platform's own answer decides: once the platform names the router, a
- * forgotten variable does not keep a session off it (0.36.2).
+ * forgotten variable does not keep a session off it (0.36.2). No word in it does either: all
+ * seat traffic goes through the router the platform names, and the way around a router that
+ * fails is the lane's own (routerLane), not a person's switch.
  */
 export async function chooseInference({ baseUrl, key, me, seats = [], fetchImpl = undefined, say = () => {}, now = Date.now, timeoutMs = undefined, override = undefined, headersMs = ROUTER_HEADERS_MS, refusalMs = REFUSAL_MS, silentMs = ROUTER_SILENT_MS }) {
   const named = inferenceEndpoint(baseUrl, me);
@@ -535,6 +580,78 @@ function failure(why) {
   return Object.assign(new Error(`The Blast router gave no answer to pass on (${why}).`), { code: why });
 }
 
+/** Whether an answer is a stream of events: what an agent's own turn is answered with. */
+function isStream(got) {
+  return /^text\/event-stream\b/i.test(String((got.headers && got.headers['content-type']) || ''));
+}
+
+/**
+ * A 2xx answer on its way to the agent, watched to its end: the same status, headers and bytes,
+ * and `done(how)` once, with
+ *   'whole'    it ended as the router sent it;
+ *   'broke'    the router's side ended it early (the connection broke, the body was cut);
+ *   'stopped'  the agent left it when nothing had come for `silentMs` or longer;
+ *   'left'     the agent left it while it still came: a person who stopped a turn.
+ * Nothing is held back or sent again: an answer that started is the agent's, however it ends.
+ * `done` also gets `at`, the moment of the last sign of life (the headers, then each byte), and
+ * `bytes`, how much came.
+ *
+ * Silence is the router's only while the relay is ready for more (0.38.0): an agent that does
+ * not read holds the answer back itself, the router's bytes wait in its connection, and no time
+ * of that counts towards `silentMs`.
+ *
+ * `hungUp()`: the agent's own signal. Its hang-up closes the request to the router as well
+ * (sendOnSeat), so the router's side can end with an error before this side is closed; which is
+ * seen first is not ours to order, and the signal says whose end it was.
+ */
+function watched(got, { silentMs, done, hungUp = () => false, now = Date.now }) {
+  const out = new PassThrough();
+  out.statusCode = got.statusCode;
+  out.headers = got.headers;
+  let over = false;
+  let quiet = false;
+  let at = now();
+  let bytes = 0;
+  const held = () => (typeof got.isPaused === 'function' && got.isPaused()) || out.writableNeedDrain;
+  const lull = setTimeout(() => {
+    if (held()) lull.refresh();
+    else quiet = true;
+  }, silentMs);
+  if (typeof lull.unref === 'function') lull.unref();
+  const finish = (how) => {
+    if (over) return;
+    over = true;
+    clearTimeout(lull);
+    done(how, { at, bytes });
+  };
+  const agentLeft = () => (quiet ? 'stopped' : 'left');
+  got.on('data', (chunk) => {
+    quiet = false;
+    at = now();
+    bytes += chunk.length;
+    lull.refresh();
+  });
+  got.on('end', () => finish('whole'));
+  got.on('error', (err) => {
+    finish(hungUp() ? agentLeft() : 'broke');
+    out.destroy(err);
+  });
+  // Closed without an end and without an error: cut all the same.
+  got.on('close', () => {
+    if (over) return;
+    finish(hungUp() ? agentLeft() : 'broke');
+    out.destroy(Object.assign(new Error('the answer broke off'), { code: 'ECONNRESET' }));
+  });
+  // The agent's side closed first (seat-relay.js, pipeTo): the request to the router closes too.
+  out.on('close', () => {
+    if (over) return;
+    finish(agentLeft());
+    got.destroy();
+  });
+  got.pipe(out);
+  return out;
+}
+
 /**
  * One request of a seat session, sent once: through the router when the launch chose it
  * (`lane`, from chooseInference) and it serves this request, else to `platform` as before.
@@ -548,6 +665,18 @@ function failure(why) {
  *
  * A wait for the start of an answer that ends without one is the router's failure when it lasted
  * `lane.silentMs` or longer, whoever ended it: the lane's own limit, or the agent's.
+ *
+ * A 2xx to a model request says the router works when it has ended, not when it starts
+ * (0.36.3): it is passed on as it comes and watched. Whole: it works, and a whole stream is the
+ * one answer after which an earlier one that did not arrive can be forgotten. Broken off, or
+ * left by the agent after `lane.silentMs` without a byte: the router's failure, counted like a
+ * wait without an answer. Left while it still came: a person who stopped a turn, and the router
+ * works.
+ *
+ * Since 0.38.0 (the second independent read): a stream with nothing in it, or a 204, is no answer
+ * that arrived; and an answer that broke after a failure was counted, with bytes after that
+ * failure, broke on its own and is counted for itself (its moment is its last byte, not when it
+ * was sent).
  */
 export async function sendOnSeat(lane, url, platform, send, opts) {
   const target = lane ? lane.target(opts.method, url) : null;
@@ -587,8 +716,11 @@ export async function sendOnSeat(lane, url, platform, send, opts) {
       else lane.gaveUp(sentAt);
       throw err;
     }
-    lane.failed(netCode(err) || 'no answer', { sentAt });
-    if (neverSent(err)) return send(platform, opts);
+    // A connection the router cut after a long wait carried the request and brought no answer:
+    // the same as a wait the lane ended itself (0.38.0). One that never carried it is no wait.
+    const never = neverSent(err);
+    lane.failed(netCode(err) || 'no answer', { sentAt, silent: long && !never });
+    if (never) return send(platform, opts);
     throw err;
   } finally {
     clearTimeout(timer);
@@ -605,7 +737,24 @@ export async function sendOnSeat(lane, url, platform, send, opts) {
   }
   if (verdict.pass) {
     if (verdict.failed) lane.failed(verdict.failed, { sentAt });
-    else if (verdict.worked) lane.worked(path);
+    else if (verdict.worked) {
+      const status = verdict.pass.statusCode || 0;
+      // A count, and the platform's own refusal or wait: small, whole at once, and no model answer.
+      if (path === COUNT || status < 200 || status >= 300) lane.worked(path);
+      else {
+        const stream = isStream(verdict.pass);
+        return watched(verdict.pass, {
+          silentMs: lane.silentMs,
+          hungUp,
+          now: lane.now,
+          done(how, { at, bytes }) {
+            if (how === 'whole') lane.worked(path, { delivered: stream && bytes > 0 });
+            else if (how === 'left') lane.worked(path);
+            else lane.failed(how === 'broke' ? 'the answer broke off' : 'the answer stopped', { sentAt: Math.max(sentAt, at), silent: true });
+          },
+        });
+      }
+    }
     return verdict.pass;
   }
   const { direct } = verdict;

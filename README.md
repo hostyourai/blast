@@ -15,7 +15,8 @@ Blast runs your own coding agent on open models hosted in Europe.
 curl -fsSL https://hostyourai.com/cli/blast/install.sh | sh
 ```
 
-Then, in your project:
+Then paste the line the installer ends with: it starts blast in the terminal
+you have. In a new terminal, in your project, it is one word:
 
 ```sh
 blast
@@ -67,11 +68,11 @@ someone gave you costs you nothing.
 curl -fsSL https://hostyourai.com/cli/blast/install.sh | sh
 ```
 
-Then open a new terminal: in the one you installed from, `blast` is not found
-yet (or run the `export PATH=...` line the installer prints). The installer's
-last lines suggest `blast login`; you can skip that, because `blast` signs you
-in the first time. The installer needs no root and brings its own Node;
-"Install" below says what it does.
+The installer ends with one line to paste. In the terminal you installed
+from, `blast` is not on the PATH yet, so that line brings it along and starts
+blast: `export PATH="<your home>/.blast/bin:$PATH" && blast`. In a new
+terminal it is just `blast`. The installer needs no root and brings its own
+Node; "Install" below says what it does.
 
 ### 3. Run blast in your project
 
@@ -81,7 +82,10 @@ blast
 ```
 
 blast starts the coding agent it finds first: Claude Code, Codex, OpenCode,
-Pi, Hermes or T3 Code. With none installed, it says how to get one.
+Pi, Hermes or T3 Code. With none installed, it offers to install OpenCode
+(its official release, checked against its SHA-256, in `~/.hyai`) and goes
+on when you say yes. With a no, or without a terminal, it says how to get
+one yourself.
 
 ### 4. Sign in
 
@@ -106,9 +110,10 @@ To choose the agent, name it:
 | T3 Code | `blast run t3` |
 
 Every agent runs on the same seat. `blast use` (or `blast config set agent
-codex`) makes one the default for a plain `blast` and `blast -c`. You install each agent yourself; when one is
-missing, `blast run` prints its install command. "Agents in detail" below has
-what blast sets up in each.
+codex`) makes one the default for a plain `blast` and `blast -c`. You install
+each agent yourself; when one is missing, `blast run` prints its install
+command, and on a machine with none at all `blast` offers to install
+OpenCode. "Agents in detail" below has what blast sets up in each.
 
 ## Your Blast tab
 
@@ -225,7 +230,8 @@ Nothing runs as root and it never uses sudo. What it does, in order:
    else is on your PATH.
 4. **PATH.** It adds one line for `~/.blast/bin` to the startup file of your
    shell (`~/.zshrc`, `~/.bashrc`, `~/.bash_profile`, `~/.profile` or fish's
-   `conf.d/blast.fish`), once. Open a new terminal afterwards.
+   `conf.d/blast.fish`), once. A new terminal has blast from then on; for
+   the one you installed from, paste the installer's last line.
 
 Running it again repairs an install and brings it to the version in the
 script, and to the Node it pins: an older Node of its own is replaced and
@@ -285,8 +291,8 @@ about an unknown option).
   (`BLAST_NODE_MIRROR`).
 - **Another system**: the installer runs on macOS (Apple silicon or Intel) and
   Linux (x64 or arm64). Elsewhere, install by hand with npm.
-- **`blast` is not found afterwards**: open a new terminal, or run the PATH
-  line the installer printed.
+- **`blast` is not found afterwards**: open a new terminal, or paste the
+  line the installer ended with (`export PATH=... && blast`).
 
 ### Windows
 
@@ -406,7 +412,8 @@ On a seat:
   provider and the models, which blast pins on a seat. Pi stays on the seat's
   model: a session it continues (`--continue`) or a pick in `/model` on
   another provider moves back to the seat, and a request that would still go
-  elsewhere is stopped.
+  elsewhere is stopped. omp runs in a setup of blast's own on a seat (see
+  [omp](#omp)).
 - Every request names the session and this install (a random id in the config
   folder, `x-blast-machine`), also with telemetry off: one seat runs on one
   machine. A seat in use on another machine gets one line at the start; when
@@ -432,10 +439,14 @@ On a seat:
   connection, or a refusal at the router's own door). Any other failure comes
   back to your agent as the error it is, the router is left alone for a
   minute or more, and the session goes on directly at HostYourAI meanwhile.
-  Only an answer to a model request brings the router back for good: after
-  two waits of a minute or longer that ended without an answer, with no
-  answer of a model between them, the session stays directly at HostYourAI
-  until it ends.
+  Only an answer to a model request brings the router back, and an answer
+  counts when it has arrived, not when it starts: one that breaks off, or
+  that stops coming for a minute or longer until your agent leaves it or you
+  stop it, is the router failing, like a wait of a minute or longer that
+  ended without an answer. The second of those keeps the session directly at HostYourAI until
+  it ends, unless the first is forgotten: a streamed answer arrived whole
+  after it and it is a quarter of an hour or longer ago. A turn you stop
+  yourself while its answer still comes is nothing to report.
   The model list, telemetry, the seat lookup and the end of the session
   always go to HostYourAI directly. If your network allows hosts by name,
   allow both `hostyourai.com` and `blast.route.hostyourai.com`. Your key is
@@ -456,7 +467,8 @@ On a seat:
   right now, when your saved `model` or `small_model` is not the seat's, when
   you name another model to the agent (`--model`, Codex's `-c model=`), or
   when an argument sends the agent to another provider (Codex's `--oss` or
-  `-c model_provider=`, `--provider` for OpenCode and Pi, OpenCode's
+  `-c model_provider=`, `--provider` for OpenCode, Pi and omp, omp's `--smol`,
+  `--slow`, `--plan`, `--config`, `--profile`, `-e` and `--hook`, OpenCode's
   `--server` or `--attach`, Codex launch arguments in T3 Code). A machine of
   your own is no part of a seat session. Pi inside T3 Code is off on a seat.
   Paying per token instead is a choice you make for one session:
@@ -630,7 +642,7 @@ blast run claude-desktop                # Claude Desktop on macOS, on your team'
 blast run codex exec "fix the failing test"
 blast run opencode                      # the same as blast code
 blast run pi                            # Pi, with your own Pi setup and the router's models on top
-blast run omp --pay-as-you-go           # omp (oh-my-pi), the same way; not on a Blast seat yet
+blast run omp                           # omp (oh-my-pi); on a Blast seat in a setup of blast's own
 blast run hermes                        # Hermes Agent, with your own Hermes config
 blast run deepseek                      # DeepSeek Harness in the browser
 blast run conductor                     # Conductor on macOS
@@ -785,8 +797,7 @@ your own omp, the way Pi does: `hyai run omp` and `blast run omp` load your own
 `~/.omp/agent` (config, models, extensions, MCP servers, logins, sessions)
 and add the router as one provider, `hostyourai`, for that session. It runs
 with a key (pay as you go, a team router) and on your own endpoint (`blast
-login -e`). It does **not** run on a Blast seat yet: `blast run omp` there stops
-with one line that points at `--pay-as-you-go`.
+login -e`). On a Blast seat it runs differently, see below.
 
 Nothing is written into `~/.omp`. For each launch blast writes one small
 extension file in its cache (`~/.cache/hyai/omp/hyai-router-<id>.js`), starts
@@ -811,7 +822,56 @@ when omp exits. The key is not in the file: the extension reads
   omp has no switch for that on a provider an extension adds.
 - `blast run omp acp` is a session on the router too. A plugin verb omp answers
   with a hint (`list`, `remove`, `upgrade`, ...) goes to omp as typed.
-- Not in this release: the live budget line, `blast fix omp`, and a Blast seat.
+- Not in this release: the live budget line and `blast fix omp`.
+
+#### omp on a Blast seat
+
+On a seat omp does **not** use your own `~/.omp` setup. It runs in a folder of
+blast's own (`~/.local/share/hyai/omp/<router address>`, one per router, so `-c`
+and `--resume` find the sessions of earlier seat runs) and talks to the seat
+relay like every other agent: HostYourAI traffic stays on your seat, and the
+relay sends nothing but the seat's models. What omp does on its own is closed as
+far as omp's settings go:
+
+- every role (`default`, `smol`, `slow`, `plan`, `task`, `commit`, `tiny`,
+  `memory`, ...) is the seat's model, `enabledModels` is the seat's models and
+  `disabledProviders` is every other provider your omp has: blast asks the
+  installed omp for them at each start (under a second) and does not start when omp
+  does not say. `startup.checkUpdate` and telemetry export are off, and so are the
+  settings that name a server (memory, live voice, compaction). They are passed as
+  a `--config` file and `--offline`. A project's `.omp` folder is not read, and
+  project and installed extensions are off (`--no-extensions`). A model you picked
+  in `/model` that is on the seat is kept for the next launch; one that is not
+  moves back.
+- provider keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `EXA_API_KEY`, and every
+  other variable omp names for a provider) are removed from omp's environment, and
+  so are omp's own `OMP_` and `PI_` variables but for a few of taste
+  (`PI_NO_TITLE`, `PI_NOTIFICATIONS`, ...). Forge and cloud credentials
+  (`GITHUB_TOKEN`, `GITLAB_TOKEN`, `AWS_ACCESS_KEY_ID`) stay for your own tools.
+- stopped before omp starts: `--smol`, `--slow`, `--plan`, `--preset`,
+  `--prewalk-into`, `--plan-yolo-into`, `--api-key`, `--config`, `--profile`,
+  `--alias`, `--extension`/`-e`, `--trusted-extension`, `--hook`, `--plugin-dir`,
+  `--no-tools`, a `--provider` that is not HostYourAI, a model that is not the
+  seat's, a session file of an omp profile, and any flag blast does not know. omp's
+  own commands (`commit`, `search`, `auth`, ...) are stopped too, also behind a
+  flag: some of them call a model outside the seat. Run them as plain `omp`.
+- also stopped: a `.env` file (the project's, `~/.omp/.env` or `~/.env`) that sets
+  `OMP_PROFILE`, `HINDSIGHT_API_URL` or another `OMP_` or `PI_` variable that can
+  move omp and that blast cannot outrank, or a `BUN_OPTIONS` or
+  `BUN_INSPECT_PRELOAD`. blast names the file and the variable. A project that uses
+  a `PI_` or `OMP_` name for something of its own cannot run omp on a seat.
+- also stopped: a `bunfig.toml` in the folder omp starts in with a setting that
+  reaches omp before it starts, such as `preload`, `[define]`, `[loader]` or
+  `install.auto = "force"`, or one blast does not know. blast names the file and the
+  setting. The usual ones (`[test]` with its own `preload`, `[install]`, `[run]`,
+  `[serve.static]`, `jsx`, ...) are fine. The standalone omp reads no `bunfig.toml`,
+  but blast does not tell it from the one Bun runs, so the rule holds for both.
+- **What blast cannot close:** omp reads keys from those `.env` files and cannot be
+  told not to. Keep other providers' keys out of them. blast says so at every
+  start. There is no sandbox: omp's tools (`bash`, `fetch`, MCP servers) can still
+  reach the network.
+- omp checks a new provider address and a model's thinking switches with a few
+  small requests; on a seat they go through the relay, to the seat's model.
 
 ### Hermes Agent
 
@@ -909,7 +969,35 @@ blast run t3                            # HostYourAI in your T3 Code app (Mac, a
 blast run t3 serve                      # the same, without the app or the browser
 ```
 
-On a Mac with the T3 Code desktop app installed, a plain `blast run t3` asks
+On a Mac with the T3 Code desktop app and a Blast seat, a plain `blast run t3`
+asks once whether to add **HostYourAI Blast** to that app, as a provider next to
+your own Claude and Codex. Pick it in a thread's model menu, in the projects you
+already have. For a thread on it T3 Code starts blast itself, with OpenCode as
+the agent:
+
+- It runs on your seat and on nothing else. Without a seat it starts nothing
+  and says so; it never goes on pay as you go, also not with
+  `pay_as_you_go_fallback`. What you chose in `blast use` for something else
+  does not count there.
+- T3 Code's own mode counts: supervised asks you before a command or a file
+  change, full access does not. What you or a project deny in OpenCode's
+  `permission` stays denied, and the plan mode edits nothing.
+- T3's settings hold the command and no key. blast reads its own sign-in, so
+  sign in with `blast login`; a key that only your shell has does not work here.
+- Run `blast run t3` again after you move or reinstall blast. A new name, a
+  colour or switching it off in T3 (Settings, Providers) stays.
+- It needs OpenCode, and a T3 Code that can run a command as a provider (0.1.16
+  or newer). Without them, or when you answer no, `blast run t3` runs a T3
+  server in the terminal and shows it in the app as a separate environment (see
+  below). That is also the way to use Claude Code or Codex on your seat in T3
+  Code.
+- Providers you added before you had a seat (**HostYourAI**, **HostYourAI
+  (Codex)**, **HostYourAI (Pi)**) stay in the app and stay paid per token;
+  `blast run t3` says so while they are on.
+- `blast run <agent> --seat-only` is the word behind it, for any agent: start on
+  a Blast seat or not at all.
+
+Without a seat, or with `--pay-as-you-go`, a plain `blast run t3` asks
 once whether to add HostYourAI to that app. On yes it adds two providers to
 the app's own settings, **HostYourAI** (Claude Code) and **HostYourAI
 (Codex)**, with the router's models, next to your own Claude and Codex, and

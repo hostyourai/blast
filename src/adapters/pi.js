@@ -100,8 +100,9 @@ export function modelRef(modelId) {
 /**
  * The agent directory hyai gives Pi for one router: `<data dir>/pi/<router host and path>`.
  * One per router, so a key never meets another router's address in a shared models.json.
+ * `name` is the agent's own folder under the data dir (omp keeps its seat directory beside Pi's).
  */
-export function agentDir(baseUrl, env = process.env) {
+export function agentDir(baseUrl, env = process.env, name = 'pi') {
   let slug = 'router';
   try {
     const url = new URL(baseUrl);
@@ -109,7 +110,7 @@ export function agentDir(baseUrl, env = process.env) {
   } catch {
     // keep the plain name
   }
-  return path.join(dataDir(env), 'pi', slug);
+  return path.join(dataDir(env), name, slug);
 }
 
 function positiveInt(value) {

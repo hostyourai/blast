@@ -11,7 +11,7 @@
 export const NAMES = ['hyai', 'blast'];
 
 // The options hyai takes without a command (cli.js).
-const OPTIONS = ['-c', '--continue', '--pay-as-you-go', '--team-router', '--version', '--help', '-h'];
+const OPTIONS = ['-c', '--continue', '--pay-as-you-go', '--team-router', '--seat-only', '--version', '--help', '-h'];
 
 const escape = (word) => word.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&');
 const rules = new Map();

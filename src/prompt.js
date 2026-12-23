@@ -36,8 +36,12 @@ export function askHidden(question, { input = process.stdin, output = process.st
   });
 }
 
-/** Asks for one visible line, such as an address. Resolves to the trimmed answer. */
-export function askLine(question, { input = process.stdin, output = process.stderr } = {}) {
+/**
+ * Asks for one visible line, such as an address. Resolves to the trimmed answer. `whenClosed`:
+ * the answer when the input ends before anything was typed (Ctrl-D on an empty line), for a
+ * question where that must not read as Enter; by default it is the empty answer, as before.
+ */
+export function askLine(question, { input = process.stdin, output = process.stderr, whenClosed = '' } = {}) {
   return new Promise((resolve, reject) => {
     output.write(question);
     let text = '';
@@ -56,7 +60,7 @@ export function askLine(question, { input = process.stdin, output = process.stde
     }
     function onEnd() {
       done();
-      resolve(text.trim());
+      resolve(text.trim() === '' ? whenClosed : text.trim());
     }
     function onError(err) {
       done();

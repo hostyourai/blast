@@ -40,7 +40,7 @@ export function parse(argv) {
   if (first === '-c' || first === '--continue') return { command: 'code', args: rest, continueLast: first };
   // `hyai --pay-as-you-go`: the same start, on the shared router on purpose (blast.js); `blast
   // --team-router`: the same start, on the team router's sign-in instead of a Blast seat (seat-first.js).
-  if (first === '--pay-as-you-go' || first === '--team-router') return { command: 'code', args: argv };
+  if (first === '--pay-as-you-go' || first === '--team-router' || first === '--seat-only') return { command: 'code', args: argv };
   if (first === 'help' || first === '--help' || first === '-h') return { command: 'help', args: rest };
   if (first === '--version' || first === '-v' || first === 'version') return { command: 'version', args: [] };
   return { command: first, args: rest };

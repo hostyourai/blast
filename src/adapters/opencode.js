@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeDir, ownDir } from '../paths.js';
@@ -10,6 +11,7 @@ import { otlpEnv, seatHeaderEnv, seatHeaders, telemetryNotes } from '../telemetr
 import { opencodeExtras } from '../launch-profile.js';
 import { launchFile, writeLaunchFile } from '../launch-files.js';
 import { probeEnv } from '../probe-env.js';
+import { GUARD } from './opencode-ask/index.js';
 
 // Adapter for OpenCode (https://github.com/anomalyco/opencode, MIT).
 //
@@ -234,11 +236,7 @@ function positiveInt(value) {
  * The person's own inline config is kept under it.
  */
 export function seatPin(config, current = undefined) {
-  let own = {};
-  try {
-    const parsed = current ? JSON.parse(current) : {};
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) own = parsed;
-  } catch { /* not JSON: OpenCode would not read it either */ }
+  const own = inlineConfig(current);
   const provider = config.provider[PROVIDER_ID];
   const ownProviders = own.provider && typeof own.provider === 'object' ? own.provider : {};
   const ownOurs = ownProviders[PROVIDER_ID] && typeof ownProviders[PROVIDER_ID] === 'object' ? ownProviders[PROVIDER_ID] : {};
@@ -254,6 +252,26 @@ export function seatPin(config, current = undefined) {
   });
 }
 
+/**
+ * `opencode acp`: the app on the other side decides about commands and file changes, so OpenCode
+ * asks (opencode-ask/index.js, with why). The guard denies every tool until that plugin takes it
+ * away. It goes last, after the person's own inline rules, where nothing in a project reaches it.
+ */
+function askFirst(inline) {
+  const { [GUARD]: _theirs, ...own } = typeof inline.permission === 'string' ? { '*': inline.permission } : inline.permission || {};
+  return { ...inline, permission: { ...own, [GUARD]: 'deny' } };
+}
+
+/** The inline config of the person's own, or {}. */
+function inlineConfig(text) {
+  try {
+    const parsed = text ? JSON.parse(text) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {}; // not JSON: OpenCode would not read it either
+  }
+}
+
 export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, versionOf = version, telemetry = null, toolBudget = false, keyEnv = KEY_ENV, strict = false, budgets }) {
   if (budgets) {
     for (const [id, row] of Object.entries(config.provider[PROVIDER_ID].models)) row.name += pickerBudget(budgets, id);
@@ -265,7 +283,9 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   // The quick wins of OpenCode 2 (launch-profile.js): the tool output budget, and on a seat the
   // compaction in the foreground. Nothing the person set in their global config is overridden.
   const extras = opencodeExtras({ version: agentVersion, seat: Boolean(telemetry && telemetry.session), toolBudget, env });
-  writeLaunchFile(file, `${JSON.stringify({ ...config, ...extras.config }, null, 2)}\n`);
+  const acp = args[0] === 'acp';
+  const ask = acp ? { plugin: [pathToFileURL(settledCopy(ASK_DIR, dir, 'ask')).href] } : {};
+  writeLaunchFile(file, `${JSON.stringify({ ...config, ...extras.config, ...ask }, null, 2)}\n`);
 
   // The HostYourAI look (logo and theme), unless the user points OpenCode at a tui config of their own.
   const tui = env.OPENCODE_TUI_CONFIG ? null : launchFile(dir, 'tui.json');
@@ -273,8 +293,7 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
     // OpenCode (1.19.6) silently skips a TUI plugin on a path under node_modules, which is where an
     // installed hyai lives: hand it a copy next to the config. Timestamps kept, so OpenCode sees the
     // same plugin on every start.
-    const brand = path.join(dir, 'brand');
-    fs.cpSync(BRAND_DIR, brand, { recursive: true, preserveTimestamps: true });
+    const brand = copyOf(BRAND_DIR, dir, 'brand');
     writeLaunchFile(tui, `${JSON.stringify(tuiConfig(env, brand), null, 2)}\n`);
   }
 
@@ -285,7 +304,9 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   for (const note of telemetryNotes(telemetry)) notes.push(note);
   notes.push(...extras.notes);
   // `strict`: a seat session, where the project's config cannot widen the provider or the models.
-  const pinned = strict ? { OPENCODE_CONFIG_CONTENT: seatPin(config, env.OPENCODE_CONFIG_CONTENT) } : {};
+  let inline = strict ? seatPin(config, env.OPENCODE_CONFIG_CONTENT) : env.OPENCODE_CONFIG_CONTENT;
+  if (acp) inline = JSON.stringify(askFirst(inlineConfig(inline)));
+  const pinned = strict || acp ? { OPENCODE_CONFIG_CONTENT: inline } : {};
   return {
     command: bin,
     args: withOwnServer(args, agentVersion),
@@ -296,6 +317,35 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
 }
 
 const BRAND_DIR = fileURLToPath(new URL('./opencode-brand', import.meta.url));
+const ASK_DIR = fileURLToPath(new URL('./opencode-ask', import.meta.url));
+
+/** A copy of one of our plugin folders in blast's cache, for an OpenCode that reads none under node_modules. */
+function copyOf(source, dir, name) {
+  const copy = path.join(dir, name);
+  fs.cpSync(source, copy, { recursive: true, preserveTimestamps: true });
+  return copy;
+}
+
+/**
+ * A copy that is never written again, in a folder named after what is in it: an app starts several
+ * sessions at once, and one that read a half-written plugin would keep the guard and run no tool.
+ */
+function settledCopy(source, dir, name) {
+  const hash = createHash('sha256');
+  for (const file of fs.readdirSync(source).sort()) hash.update(`${file}\0`).update(fs.readFileSync(path.join(source, file)));
+  const copy = path.join(dir, `${name}-${hash.digest('hex').slice(0, 12)}`);
+  if (fs.existsSync(copy)) return copy;
+  const making = path.join(dir, `.${name}-${process.pid}-${randomBytes(4).toString('hex')}`);
+  fs.cpSync(source, making, { recursive: true });
+  try {
+    fs.renameSync(making, copy);
+  } catch (error) {
+    // Another start was first: its copy is the same.
+    fs.rmSync(making, { recursive: true, force: true });
+    if (!fs.existsSync(copy)) throw error;
+  }
+  return copy;
+}
 
 /**
  * OpenCode's TUI settings for a hyai session: our logo (a TUI plugin, the copy of opencode-brand/ in `brand`) and our theme.

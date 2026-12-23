@@ -11,15 +11,13 @@ import { adapterNames, getAdapter } from '../src/adapters/index.js';
 import { HELP, blastHelp } from '../src/commands/help.js';
 import { BLAST_ORDER } from '../src/first-run.js';
 import { FIX_HARNESSES } from '../src/link.js';
-import { setSetting } from '../src/settings.js';
 import { VERSION } from '../src/version.js';
 import * as omp from '../src/adapters/omp.js';
-import { FAKE_KEY, allFiles, cleanup, fixtureRows, mockRouter, recordSpawn, sink, tempEnv } from './helpers.js';
+import { FAKE_KEY, allFiles, cleanup, mockRouter, recordSpawn, sink, tempEnv } from './helpers.js';
 
 // omp (oh-my-pi, https://github.com/can1357/oh-my-pi, MIT): `hyai run omp` and
 // `blast run omp` on a key (team router, pay as you go) and on an own endpoint, on the user's own omp
-// setup with the router added for the session by one extension file. A Blast seat is a later slice: until then it is
-// refused with one line.
+// setup with the router added for the session by one extension file. The seat launch is in omp-seat.test.js.
 
 const { PROVIDER_ID, buildConfig, extensionSource, prepareLaunch, sessionArgs, thinkingFor, findBinary, version } = omp;
 
@@ -143,6 +141,9 @@ test('sessionArgs: the router\'s main model as provider/id unless the user names
   for (const command of ['install', 'update', 'config', 'auth', 'models', 'plugin', 'login', 'commit', 'stats', 'ssh']) {
     assert.deepEqual(sessionArgs([command, 'x'], { extension: ext, model }), [command, 'x'], command);
   }
+  // Also behind flags, where omp finds them too.
+  assert.deepEqual(sessionArgs(['--yolo', 'commit'], { extension: ext, model }), ['--yolo', 'commit']);
+  assert.deepEqual(sessionArgs(['--append-system-prompt', 'commit'], { extension: ext, model }), [...start, '--append-system-prompt', 'commit'], 'the value of a flag is no command');
   // `launch` is omp's default command and `acp` is a session over stdio: both are ours. omp moves a
   // launch-shaped command in front of the flags before it and keeps those flags (resolveCliArgv).
   assert.deepEqual(sessionArgs(['launch', 'hello'], { extension: ext, model }), [...start, 'launch', 'hello']);
@@ -395,42 +396,4 @@ test('the own-endpoint refusal line names omp next to the agents that run there'
     cleanup(env);
     await ep.close();
   }
-});
-
-// A Blast seat (slice 3 is the real thing): until then `blast run omp` stops with one line.
-const SEAT = { id: 8, tier: { id: 'dsflash', name: 'DeepSeek Flash' }, status: 'active', models: [fixtureRows()[0].id], agents_at_once: 1, in_session: false, cancel_at_period_end: false, allowance: null };
-
-async function seatLaunch(argv, { opted = false } = {}) {
-  const router = await mockRouter({ blast: { kind: 'payg', seats: [SEAT] } });
-  const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: FAKE_KEY, HYAI_TELEMETRY: 'off' });
-  try {
-    env.HYAI_AGENT_BIN = ompBin(env);
-    setSetting('agent', 'omp', env);
-    if (opted) setSetting('pay_as_you_go_fallback', 'on', env);
-    const { calls, spawnImpl } = loadingSpawn();
-    let status = null;
-    let error = null;
-    try {
-      status = await main(argv, { program: 'blast', env, err: sink(), out: sink(), spawnImpl });
-    } catch (e) {
-      error = e;
-    }
-    return { status, error, calls };
-  } finally {
-    cleanup(env);
-    await router.close();
-  }
-}
-
-test('blast run omp on a Blast seat refuses with one line pointing at --pay-as-you-go, also with the stored opt-in; pay as you go on purpose starts', async () => {
-  for (const opted of [false, true]) {
-    const r = await seatLaunch(['run', 'omp'], { opted });
-    assert.equal(r.calls.length, 0, 'nothing started');
-    assert.match(r.error.message, /omp/);
-    assert.match(r.error.message, /blast run omp --pay-as-you-go/);
-    assert.ok(!r.error.message.includes('\n'), 'one line');
-  }
-  const payg = await seatLaunch(['run', 'omp', '--pay-as-you-go']);
-  assert.equal(payg.status, 0);
-  assert.equal(payg.calls.length, 1);
 });

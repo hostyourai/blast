@@ -132,7 +132,7 @@ test('T3: a failed seat lookup stops it too, and the app never gets pay as you g
     assert.equal(calls.length, 1, 'the T3 server of this session runs here');
     assert.ok(calls[0].options.env.OPENCODE_CONFIG && fs.readFileSync(calls[0].options.env.OPENCODE_CONFIG, 'utf8').includes('x-blast-session'), 'on the seat');
     assert.ok(!fs.existsSync(path.join(env.HOME, '.t3', 'userdata', 'settings.json')), 'the app got no providers');
-    assert.match(err.text(), /^hyai code: Blast: T3 Code's app keeps the providers hyai adds after this session, where they would be paid per token, so this session runs on your seat as an environment in the app instead\. Providers in the app, pay as you go: hyai run t3 --pay-as-you-go$/m);
+    assert.match(err.text(), /^hyai code: Blast: HYAI_API_KEY in this shell names your sign-in, .+, so this session runs on your seat as a separate environment in T3 Code\.$/m);
   } finally {
     await router.close();
     cleanup(env);

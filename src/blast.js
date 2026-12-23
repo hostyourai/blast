@@ -3,6 +3,7 @@ import { cleanRouterText } from './format.js';
 import { signalOf } from './seat-signals.js';
 import { VERSION } from './version.js';
 import { ON_SEAT, isUsableNow } from './models.js';
+import { readOmpArgs } from './omp-args.js';
 
 // Blast seats under the ordinary key (14 Dec 2026). A seat is something the key's account has:
 // the HostYourAI router runs a coding session's request on it when the request names its session
@@ -305,18 +306,30 @@ export function startOnSeat(plan, seats, settings = {}) {
 const CLAUDE_ALIASES = new Set(['default', 'sonnet', 'opus', 'haiku', 'opusplan', 'sonnet[1m]', 'opus[1m]']);
 const MODEL_FLAGS = new Set(['--model', '-m', '--fallback-model', '--models', '--provider']);
 const CODEX_CONFIG = /^\s*(?:profiles\.[^=]+\.)?(?:model|review_model)\s*=\s*(.+)$/;
+// omp takes a thinking level after the model (`--model hostyourai/<id>:high`); it is not part of the id.
+const OMP_THINKING = /:(?:off|minimal|low|medium|high|xhigh|max|persistent|auto)$/i;
+// omp's ways off the seat: roles and presets that name models of any provider, a key, another
+// config or profile, and code that runs inside omp (extensions, hooks, plugins). `-e` also as `-e<file>`.
+const OMP_ESCAPE_FLAGS = new Set(['--smol', '--slow', '--plan', '--prewalk-into', '--plan-yolo-into', '--preset', '--api-key', '--config', '--profile', '--alias', '--extension', '-e', '--trusted-extension', '--hook', '--plugin-dir']);
 
 /**
  * The models an agent's own arguments ask the router for (review of 17 Dec 2026): --model, -m,
  * --fallback-model and Pi's --models, Codex's -c model=..., and Claude Code's subagent model from
- * the shell. OpenCode and Pi name a provider: a model of another provider of the person's own
- * never comes to the router, so it is not listed. Nothing after "--".
+ * the shell. OpenCode, Pi and omp name a provider (omp also a thinking level after the id): a model
+ * of another provider of the person's own never comes to the router, so it is not listed. Nothing
+ * after "--".
  */
 export function modelsNamed(agent, args = [], env = {}) {
   const list = (Array.isArray(args) ? args : []).map(String);
   const found = [];
   let provider = null;
-  for (let i = 0; i < list.length; i += 1) {
+  // omp's arguments are read by omp's own rules (omp-args.js): a `--` can be the value of a flag.
+  for (const { flag, value } of agent === 'omp' ? readOmpArgs(list).flags : []) {
+    if (value === undefined) continue;
+    if (flag === '--provider') provider = value;
+    else if (flag === '--model' || flag === '--models') found.push(...value.split(','));
+  }
+  for (let i = 0; i < list.length && agent !== 'omp'; i += 1) {
     const a = list[i];
     if (a === '--') break;
     const eq = /^(--[a-z-]+)=([\s\S]*)$/.exec(a);
@@ -335,10 +348,11 @@ export function modelsNamed(agent, args = [], env = {}) {
   if (agent === 'claude' && typeof env.CLAUDE_CODE_SUBAGENT_MODEL === 'string') found.push(env.CLAUDE_CODE_SUBAGENT_MODEL);
   const ours = [];
   for (const raw of found.map((v) => v.trim()).filter(Boolean)) {
-    if (agent === 'opencode' || agent === 'pi') {
+    if (agent === 'opencode' || agent === 'pi' || agent === 'omp') {
       if (provider && provider !== 'hostyourai') continue;
-      if (raw.startsWith('hostyourai/')) ours.push(raw.slice('hostyourai/'.length));
-      else if (agent === 'pi') ours.push(raw);
+      const id = agent === 'omp' ? raw.replace(OMP_THINKING, '') : raw;
+      if (id.startsWith('hostyourai/')) ours.push(id.slice('hostyourai/'.length));
+      else if (agent !== 'opencode') ours.push(id);
     } else ours.push(raw);
   }
   return [...new Set(ours)];
@@ -362,14 +376,25 @@ const CODEX_PROVIDER = /^\s*(?:(?:profiles\.[^.=]+\.)?(?:model_provider|oss_prov
 // OpenCode on a server it attaches to: that server read its own config, never this seat's.
 const OPENCODE_ELSEWHERE = new Set(['--server', '--attach']);
 
+/** omp's arguments that leave the seat, as typed; `-e<file>` is no flag of omp's but is named here too. */
+function ompEscapes(list) {
+  return readOmpArgs(list).flags
+    .filter(({ flag, value }) => OMP_ESCAPE_FLAGS.has(flag) || /^-e[^-]/.test(flag) || (flag === '--provider' && value !== 'hostyourai'))
+    .map(({ typed }) => typed);
+}
+
 /**
  * The arguments that send an agent to another provider than its seat (18 Dec 2026): Codex's
  * -c model_provider=, -c model_providers.<id>.<field>= (also as -c<setting>) and --oss; Pi's
  * --provider other than HostYourAI; an OpenCode model of another provider (`openai/x`), and
- * OpenCode on a server of its own (--server, --attach, attach). Each as it was typed.
+ * OpenCode on a server of its own (--server, --attach, attach); omp's --provider other than
+ * HostYourAI, its role and preset flags (--smol, --slow, --plan, --preset, --prewalk-into,
+ * --plan-yolo-into), --api-key, another --config or --profile and the flags that load code
+ * (-e, --extension, --trusted-extension, --hook, --plugin-dir). Each as it was typed.
  */
 export function providerEscapes(agent, args = []) {
   const list = (Array.isArray(args) ? args : []).map(String);
+  if (agent === 'omp') return ompEscapes(list);
   const found = [];
   for (let i = 0; i < list.length; i += 1) {
     const a = list[i];

@@ -7,6 +7,13 @@ import { VERSION } from '../version.js';
 import { probeEnv } from '../probe-env.js';
 import { UserError } from '../errors.js';
 import * as pi from './pi.js';
+import { asSession, ompCommand, readOmpArgs } from '../omp-args.js';
+import { ompCatalog } from './omp-catalog.js';
+import { refuseBunfig } from './omp-bunfig.js';
+import { refuseMovingEnvFiles, seatEnv } from './omp-env.js';
+import { makeSeatDir, projectFolders, refuseSeatArgs, savedStart, seatDir, seatNotes, seatOverlay, writeOverlay } from './omp-seat.js';
+
+export { SEAT_ROLES, savedStart, seatDir, seatOverlay } from './omp-seat.js';
 
 // Adapter for omp (oh-my-pi, https://github.com/can1357/oh-my-pi, @oh-my-pi/pi-coding-agent, MIT),
 // a coding agent forked from Pi that has moved far from it. It runs on Bun, the binary
@@ -27,14 +34,16 @@ import * as pi from './pi.js';
 // This is the launch off a seat: omp on the user's own setup (config, models, extensions, MCP
 // servers, logins, sessions), the router added for the session by an extension file hyai writes in its
 // own cache and removes when omp ends. Nothing is written into ~/.omp. The key is in no file: the
-// extension reads it from omp's environment. A Blast seat is not carried yet:
-// `carriesSeat = false` stops that launch with one line that points at --pay-as-you-go.
+// extension reads it from omp's environment.
+//
+// On a Blast seat (adapters/omp-seat.js) omp runs in an agent directory of blast's own, with the
+// provider at the seat relay and its own settings closed as far as they go.
 
 export const id = 'omp';
 export const displayName = 'omp';
 
-/** hyai code stops a Blast seat launch for omp until a seat launch closes omp as far as its own settings go. */
-export const carriesSeat = false;
+/** omp runs on a Blast seat (omp-seat.js): the provider is the seat relay, its own settings are closed as far as they go. */
+export const carriesSeat = true;
 
 /**
  * The version hyai code was last tested against end to end: 19.8.9 answered a real turn on a local
@@ -119,7 +128,7 @@ export function buildConfig(options) {
  * call with the provider `buildConfig` made and the launch headers. The key is not in it: it is
  * read from omp's environment as a literal (a "$NAME" reference would be sent as it is).
  */
-export function extensionSource(provider, headers = {}, keyEnv = KEY_ENV) {
+export function extensionSource(provider, headers = {}, keyEnv = KEY_ENV, seat = null) {
   const { apiKey: _reference, ...rest } = provider;
   const config = { ...rest, ...(Object.keys(headers).length > 0 ? { headers } : {}) };
   return [
@@ -128,44 +137,50 @@ export function extensionSource(provider, headers = {}, keyEnv = KEY_ENV) {
     '',
     'export default function (pi) {',
     `  pi.registerProvider(${JSON.stringify(PROVIDER_ID)}, { ...provider, apiKey: process.env.${keyEnv} });`,
+    ...(seat ? seatNotice(seat) : []),
     '}',
     '',
   ].join('\n');
 }
 
-// omp's own subcommands, with their aliases (cli-commands.ts, 19.8.9): they manage packages, logins,
-// models, sessions and tools and start no coding session, so they run as typed. `launch` (omp's
-// default command) and `acp` (a session over stdio) are sessions, so they are not here: omp moves
-// them in front of the flags before them and keeps those flags. A new omp can add more; a word that
-// is not here is a prompt.
-const OMP_COMMANDS = new Set([
-  'help', 'auth', 'auth-broker', 'auth-gateway', 'agents', 'anonymize', 'bench', 'browser-relay',
-  'cleanse', 'collab', 'commit', 'completions', '__complete', 'compress', 'config', 'debug', 'dry-balance',
-  'find', 'gc', 'grep', 'gallery', 'git', 'grievances', 'images', 'img', 'if-bench', 'wm-bench', 'size-bench',
-  'install', 'join', 'login', 'models', 'mv', 'plugin', 'plugins', 'predict', 'ps', 'say', 'clip', 'play',
-  'share', 'secrets', 'session', 'setup', 'shell', 'zsh', 'bash', 'sh', 'read', 'render', 'render-system',
-  'skill', 'skills', 'spot', 'spotlight', 'ssh', 'stats', 'stream', 'update', 'usage', 'tiny-models', 'token',
-  'toks', 'ttsr', 'worktree', 'wt', 'search', 'q', 'web-search',
-]);
-// Plugin verbs omp answers with a hint instead of a session (cli-commands.ts RESERVED_TOP_LEVEL_WORDS
-// and reservedTopLevelWordMessage, 19.8.9): alone, as a marketplace action or with a name@marketplace.
-const OMP_RESERVED = new Set(['extensions', 'list', 'remove', 'uninstall', 'marketplace', 'discover', 'upgrade', 'enable', 'disable']);
-const MARKETPLACE_ACTIONS = new Set(['add', 'remove', 'rm', 'update', 'list']);
-
-/** Whether omp runs these arguments as one of its own commands (or its hint), with no session. */
-function ompCommand(args) {
-  const [first, second] = args;
-  if (OMP_COMMANDS.has(first)) return true;
-  if (!OMP_RESERVED.has(first)) return false;
-  if (second === undefined) return true;
-  if (first === 'marketplace' && MARKETPLACE_ACTIONS.has(second)) return true;
-  return args.slice(1).some((a) => !a.startsWith('-') && a.includes('@'));
+/**
+ * On a Blast seat omp stays on the seat's model. `-c` restores the earlier session's model, which
+ * can be another provider's, and /model offers what omp has: a session that starts or turns off the
+ * seat moves back to the seat's model with the seat line. omp has no model_select event, so a switch
+ * is seen at the next turn. A request of the session's model that is still off the seat is aborted
+ * and throws: with omp 19.8.9 an abort before the first request sends nothing (checked against a
+ * stand-in router: no request arrived), although the throw alone does not stop it (extensions/runner.ts
+ * catches it). Side calls (titles, memory, web search) are not shown to reach this hook: what stops
+ * HostYourAI traffic is the seat relay, and the rest is the overlay in omp-seat.js.
+ */
+function seatNotice({ models, start }) {
+  const ids = models.map((m) => String(m).toLowerCase());
+  const line = `That model is not your Blast seat: this session stays on ${start}. Another provider or model, pay as you go: blast run omp --pay-as-you-go`;
+  return [
+    `  const seat = ${JSON.stringify(ids)};`,
+    `  const line = ${JSON.stringify(line)};`,
+    `  const onSeat = (m) => Boolean(m) && m.provider === ${JSON.stringify(PROVIDER_ID)} && seat.includes(String(m.id).toLowerCase());`,
+    '  const back = async (ctx) => {',
+    `    const target = ctx.modelRegistry && ctx.modelRegistry.find(${JSON.stringify(PROVIDER_ID)}, ${JSON.stringify(start)});`,
+    '    if (target) await pi.setModel(target);',
+    "    if (ctx.ui) ctx.ui.notify(line, 'warning');",
+    '  };',
+    "  for (const event of ['session_start', 'turn_start']) pi.on(event, async (_event, ctx) => { if (!onSeat(ctx.model)) await back(ctx); });",
+    "  pi.on('before_provider_request', (_event, ctx) => {",
+    '    if (onSeat(ctx.model)) return undefined;',
+    '    ctx.abort();',
+    '    throw new Error(line);',
+    '  });',
+  ];
 }
 
 // The user picks the model (or a preset that does), or the session carries its own.
 const OWN_MODEL = ['--model', '--models', '--provider', '--preset'];
 const OWN_SESSION = ['-c', '--continue', '-r', '--resume', '--session', '--fork', '--restore', '--session-id'];
-const NO_SESSION = ['--export', '--help', '-h', '--version', '-v'];
+const ANSWERS = ['--help', '-h', '--version', '-v'];
+const NO_SESSION = ['--export', ...ANSWERS];
+
+const has = (args, names) => readOmpArgs(args).flags.some((f) => names.includes(f.flag));
 
 /**
  * omp's arguments for a session on the router: the extension, and the router's main model as the
@@ -175,7 +190,7 @@ const NO_SESSION = ['--export', '--help', '-h', '--version', '-v'];
  */
 export function sessionArgs(args, { extension, model }) {
   if (ompCommand(args)) return [...args];
-  const ours = model && !pi.hasFlag(args, [...OWN_MODEL, ...OWN_SESSION, ...NO_SESSION]);
+  const ours = model && !has(args, [...OWN_MODEL, ...OWN_SESSION, ...NO_SESSION]);
   // An id that looks like a flag is never put after --model, where omp could read it as one.
   if (ours && String(model).startsWith('-')) {
     throw new UserError(`The router's model "${model}" starts with a dash, which omp could read as an option, so hyai does not start omp on it. Name another model: hyai run omp --model hostyourai/<id>, or hyai config set model <id>.`);
@@ -184,8 +199,50 @@ export function sessionArgs(args, { extension, model }) {
   return ['-e', extension, ...start, ...args];
 }
 
-/** How to start omp on the user's own setup, with this launch's extension. */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, keyEnv = KEY_ENV }) {
+/**
+ * How to start omp on a Blast seat: blast's own agent directory, the relay as the provider, the
+ * overlay and --offline above any project config, no other extensions (omp-seat.js).
+ */
+function prepareSeatLaunch({ bin, config, key, args, env, cacheDir, telemetry, keyEnv, routerUrl, cwd = process.cwd() }) {
+  refuseSeatArgs(args, env, cwd);
+  const folders = projectFolders(args, cwd);
+  refuseBunfig(folders); // also before a --version: what Bun loads runs then too
+  const provider = config.models.providers[PROVIDER_ID];
+  const models = provider.models.map((m) => m.id);
+  const dir = makeSeatDir(seatDir(routerUrl || provider.baseUrl, env));
+  const start = savedStart(dir, models) || config.model;
+  if (!start) throw new UserError('Your Blast seat names no model omp can start on, so nothing started.');
+  const answer = readOmpArgs(args).flags.find((f) => ANSWERS.includes(f.flag));
+  if (answer) {
+    // Only the question goes to omp, so nothing typed next to it can start a session.
+    const { env: plain } = seatEnv(env, { dir, start, keyEnv, key, vars: [] });
+    return { command: bin, args: [answer.flag], env: plain, configFile: null, notes: [] };
+  }
+  refuseMovingEnvFiles({ dir, folders, env });
+  const { command, rest } = asSession(args);
+  const { providers, vars } = ompCatalog({ bin, env, cacheDir });
+  const { env: childEnv, removed } = seatEnv(env, { dir, start, keyEnv, key, vars });
+  const headers = { 'User-Agent': `omp/${version(bin, env) || 'unknown'} (hyai-code/${VERSION})`, ...correlationMap(telemetry) };
+  const file = pi.writeExtension(path.join(cacheDir, 'omp'), extensionSource(provider, headers, keyEnv, { models, start }), 'omp');
+  const overlay = writeOverlay(cacheDir, seatOverlay({ models, start, providers }));
+  const notes = seatNotes({ dir, start, removed: removed.length });
+  if (telemetry && telemetry.on) notes.push('hyai does not connect omp to the router\'s session telemetry; the router still logs every request.');
+  return {
+    command: bin,
+    args: [command, '--no-extensions', '--config', overlay, '--offline', ...sessionArgs(rest, { extension: file, model: start })],
+    env: childEnv,
+    configFile: file,
+    notes,
+    cleanup: () => {
+      fs.rmSync(file, { force: true });
+      fs.rmSync(overlay, { force: true });
+    },
+  };
+}
+
+/** How to start omp on the user's own setup, with this launch's extension (on a seat: prepareSeatLaunch). */
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, keyEnv = KEY_ENV, strict = false, routerUrl = null, cwd }) {
+  if (strict) return prepareSeatLaunch({ bin, config, key, args, env, cacheDir, telemetry, keyEnv, routerUrl, cwd });
   const childEnv = { ...env, [keyEnv]: key };
   if (ompCommand(args)) return { command: bin, args: [...args], env: childEnv, configFile: null, notes: [] };
   const provider = config.models.providers[PROVIDER_ID];

@@ -13,6 +13,84 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-23
+
+### Added
+- Your Blast seat as a provider in the T3 Code app. On a Mac with the app,
+  `blast run t3` asks once and adds HostYourAI Blast next to your own Claude and
+  Codex, for the threads and projects you already have. T3 Code starts blast
+  itself, with OpenCode as the agent: no second T3 server, no pairing, and no
+  key in T3's settings. It runs on your seat or not at all. With a T3 Code that
+  cannot do this, without OpenCode, or on a no, the separate environment is
+  there as before.
+- `blast run opencode acp`, OpenCode for an app that runs agents over the Agent
+  Client Protocol: OpenCode asks before every command and file change, so the
+  app decides by its own mode. Your deny rules and the plan mode stay as they
+  are. When OpenCode does not load the plugin that does this, it runs no tool
+  at all.
+- `--seat-only`: a start that runs on a Blast seat or not at all, whatever
+  `blast use` or `pay_as_you_go_fallback` say.
+- `blast run omp` on a Blast seat. omp runs in a setup of blast's own (not your
+  `~/.omp`) and talks to the seat relay: every role on the seat's model, every
+  other provider your omp has switched off (blast asks omp for the list at each
+  start), `--offline`, no project `.omp` folder or extensions, provider keys and
+  omp's own variables out of its environment. `--smol`, `--slow`, `--plan`,
+  `--preset`, `--api-key`, `--config`, `--profile`, `-e`, `--hook`, a flag blast
+  does not know, omp's own commands (`commit`, `search`, ..., also behind a flag)
+  and a session file of an omp profile stop the launch. So does a `.env` file that
+  sets an `OMP_` or `PI_` variable that can move omp, such as `OMP_PROFILE`.
+  So does a `bunfig.toml` that puts something in omp before it starts, such as a
+  top-level `preload`.
+  `-c` and `--resume` find the sessions of earlier seat runs. omp still reads
+  keys from its own `.env` files: blast says so at the start; there is no sandbox.
+- On a machine without a coding agent, `blast` offers to install OpenCode and
+  goes on: its official release, checked against its SHA-256, in `~/.hyai`.
+  Enter is yes; nothing is installed without it (Ctrl-D is a no), and blast
+  asks for no root. Then the browser signs you in and your session starts.
+  Before, `blast` ended there with a command to run by hand. A no, a pipe or
+  a script still gets that command. The setup is the installer from
+  hostyourai.com, asked for the agent only: blast takes it only whole, over
+  https, follows no redirect to get it and runs nothing else in its place.
+
+### Changed
+- The installer ends with one line to paste, and it runs as it stands. In
+  the terminal you installed from, blast is not on the PATH yet, so the line
+  brings it along: `export PATH="<your home>/.blast/bin:$PATH" && blast`.
+  From a terminal that has blast on its PATH it is `blast`. Before, the next
+  step was `blast login`, which that terminal did not find.
+- A Blast router that gives no answer to some of your agent's requests and
+  answers others is left at the second answer that does not arrive. Until
+  now any answer of a model between two such waits started the count again, so a
+  router that still answered some requests (the small ones an agent sends
+  next to a turn, or every other turn) kept getting the turns it never
+  answered. Now one answer that did not arrive is forgotten only when a
+  streamed answer arrived whole after it and a quarter of an hour has passed.
+  A second one before that keeps the session directly at HostYourAI until it
+  ends.
+- An answer through the router that starts and does not arrive counts as the
+  router failing: one that breaks off, and one that stops coming for a minute
+  or longer until your agent leaves it or you stop it. The router is left
+  alone for a minute or more and you read one line the first time; the second
+  such answer keeps the session directly at HostYourAI, as above. Until now
+  the start of an answer counted as the router working, so a router that
+  broke every answer off kept getting every request. Your agent still gets
+  such an answer as it came, and a request whose answer had started is never
+  sent a second time.
+- A turn that waits for an answer that never comes is counted also when a
+  small request next to it failed first. Until now the two were one failure
+  and the wait was lost, so the router kept getting the turns it never
+  answered, with a longer rest between them each time.
+- So is a router that takes a turn, stays silent for a minute or longer and
+  then cuts the connection: until now that counted as a failure the router
+  was only rested for, however often it came.
+- A minute in which your agent does not read an answer that has come is not a
+  silence of the router, and a stream with nothing in it is not an answer
+  that arrived. Two answers that break apart are two, also when the second
+  was asked for before the first broke. A test request that was on its way
+  when a later answer broke no longer vouches for the router.
+- Stopping a turn yourself while its answer still comes is nothing to report,
+  as before.
+
 ## [0.37.0] - 2026-12-22
 
 ### Added
@@ -21,9 +99,7 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
   on a key (pay as you go, a team router) and on your own endpoint
   (`blast login -e`). The router's thinking levels are offered where it names
   them, the start model is the router's main model, omp's own commands run as
-  typed, and every request names omp and its version. A Blast seat is not
-  carried yet: `blast run omp` there stops with one line that points at
-  `--pay-as-you-go`.
+  typed, and every request names omp and its version.
 
 ### Changed
 - `hyai help` shows omp on the line of Pi's to stay one screen.

@@ -282,8 +282,10 @@ function startOf(start, env, { payAsYouGo, why }) {
  * more. --team-router keeps 0.35.1's way; --pay-as-you-go runs on the chosen sign-in at HostYourAI.
  * Nothing is asked here: the questions belong to blast use and to the first sign-in.
  */
-export async function startForLaunch({ env, say, payAsYouGo = false, teamRouter = false, lookup }) {
-  const choice = readUse(env);
+export async function startForLaunch({ env, say, payAsYouGo = false, teamRouter = false, seatOnly = false, lookup }) {
+  const chosen = readUse(env);
+  // --seat-only (seat-first.js): a choice for something else is left aside, and kept.
+  const choice = seatOnly && chosen && chosen.kind !== 'seat' ? null : chosen;
   const winner = whoWins(env);
   if (winner) {
     if (choice) say(`${capital(wins(winner))} over your choice in blast use (${lower(choice.label)}) while it is set.`);

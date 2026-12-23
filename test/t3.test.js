@@ -703,7 +703,7 @@ test('hyai run t3 with the app, a Blast seat and the stored opt-in: the app gets
     assert.equal(calls.length, 1, 'the T3 server of this session runs here, on the seat');
     assert.ok(!fs.existsSync(file), 'the app got no providers');
     assert.ok(!JSON.stringify(calls[0].options.env).includes(FAKE_KEY), 'the router key stays with the seat relay');
-    assert.match(err.text(), /so this session runs on your seat as an environment in the app instead\. Providers in the app, pay as you go: hyai run t3 --pay-as-you-go$/m);
+    assert.match(err.text(), /so this session runs on your seat as a separate environment in T3 Code\.$/m);
   } finally {
     await router.close();
     cleanup(env);

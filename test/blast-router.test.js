@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { main } from '../src/cli.js';
-import { ROUTER_FULL_MS, ROUTER_HEADERS_MS, ROUTER_REST_MAX_MS, ROUTER_REST_MS, ROUTER_SILENT_MS, chooseInference, inferenceEndpoint, probeRouter, sendOnSeat } from '../src/blast-router.js';
+import { ROUTER_FORGET_MS, ROUTER_FULL_MS, ROUTER_HEADERS_MS, ROUTER_REST_MAX_MS, ROUTER_REST_MS, ROUTER_SILENT_MS, chooseInference, inferenceEndpoint, probeRouter, sendOnSeat } from '../src/blast-router.js';
 import { startSeatRelay } from '../src/seat-relay.js';
 import { startLaneRelay } from '../src/lane-relay.js';
 import { FAKE_KEY, cleanup, fakeBin, mockRouter, recordSpawn, sink, tempEnv } from './helpers.js';
@@ -41,9 +41,12 @@ after(async () => {
 /**
  * A server that records every request. `answer(seen, i)` may return { status, headers, body },
  * { hang } (the request is read and never answered), { reset } (read, then the connection is
- * cut; with { reset: promise } when that promise settles), or { status, headers, stall } (the
- * headers go out, with `body` as a first piece when given, and the rest never comes). `wait`
- * holds an answer back for that many ms.
+ * cut; with { reset: promise } when that promise settles), { status, headers, stall } (the
+ * headers go out, with `body` as a first piece when given, and the rest never comes),
+ * { status, headers, body, cut: ms } (the same start, and the connection is cut `ms` later), or
+ * { status, headers, body, drip: { every, times } } (`body` as a piece every `every` ms, `times`
+ * times, then the end; with `cut: ms` as well the connection is cut `ms` after the start).
+ * `wait` holds an answer back for that many ms.
  */
 async function server(answer = () => null, prefix = '/api/v1') {
   const seen = [];
@@ -61,9 +64,24 @@ async function server(answer = () => null, prefix = '/api/v1') {
       const write = () => {
         if (res.destroyed) return;
         res.writeHead(a.status, a.headers || { 'content-type': 'application/json' });
-        if (a.stall) {
+        if (a.stall || (a.cut && !a.drip)) {
           res.flushHeaders();
           if (a.body) res.write(a.body);
+          if (a.cut) setTimeout(() => req.socket.destroy(), a.cut);
+          return;
+        }
+        if (a.drip) {
+          let left = a.drip.times;
+          const piece = setInterval(() => {
+            if (res.destroyed) return clearInterval(piece);
+            res.write(a.body);
+            left -= 1;
+            if (left > 0) return undefined;
+            clearInterval(piece);
+            return res.end();
+          }, a.drip.every);
+          res.on('close', () => clearInterval(piece));
+          if (a.cut) setTimeout(() => req.socket.destroy(), a.cut);
           return;
         }
         res.end(typeof a.body === 'string' || Buffer.isBuffer(a.body) ? a.body : JSON.stringify(a.body || {}));
@@ -93,9 +111,10 @@ function refusal(status, code, message, url = '/v1/messages') {
 
 /**
  * One request of an agent to a relay; `giveUpMs` hangs up when no answer started by then,
- * `leaveOnStart` hangs up the moment an answer starts.
+ * `leaveOnStart` hangs up the moment an answer starts, `leaveAfterMs` that long after it started.
+ * An answer that breaks off resolves to { status, cut: true } with what came of it.
  */
-function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0, leaveOnStart = false } = {}) {
+function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0, leaveOnStart = false, leaveAfterMs = 0 } = {}) {
   const url = new URL(`${base}${p}`);
   return new Promise((resolve, reject) => {
     const data = payload === undefined ? '' : typeof payload === 'string' ? payload : JSON.stringify(payload);
@@ -107,8 +126,22 @@ function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0, leaveO
         return;
       }
       let body = '';
+      let leave = null;
       res.on('data', (c) => { body += c; });
-      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body }));
+      res.on('end', () => {
+        clearTimeout(leave);
+        resolve({ status: res.statusCode, headers: res.headers, body });
+      });
+      res.on('error', () => {
+        clearTimeout(leave);
+        resolve({ status: res.statusCode, cut: true, body });
+      });
+      if (leaveAfterMs) {
+        leave = setTimeout(() => {
+          req.destroy();
+          resolve({ status: res.statusCode, left: true, body });
+        }, leaveAfterMs);
+      }
     });
     if (giveUpMs) {
       const timer = setTimeout(() => {
@@ -122,11 +155,39 @@ function post(base, p, headers, payload, { method = 'POST', giveUpMs = 0, leaveO
   });
 }
 
-/** The moment the relay has noticed a hang-up: the lane rests. Waited for, not guessed. */
+/** The moment the relay has noticed a hang-up or an answer that did not arrive: the lane rests. Waited for, not guessed. */
 async function noticed(s) {
   for (let i = 0; i < 400 && s.lane.target('POST', '/v1/messages'); i += 1) await new Promise((r) => setTimeout(r, 5));
-  assert.equal(s.lane.target('POST', '/v1/messages'), null, 'the lane rests after a hang-up');
+  assert.equal(s.lane.target('POST', '/v1/messages'), null, 'the lane rests after a hang-up or an answer that did not arrive');
 }
+
+/**
+ * After a rest: the request that finds it over goes directly and starts the free count. A request
+ * that went to a router that gives no whole answer after all ends here in two seconds, with a red
+ * test and not with one that never ends.
+ */
+async function rested(s, ms = ROUTER_REST_MS) {
+  s.clock.at += ms + 1;
+  const got = await s.ask('/messages', { giveUpMs: 2_000, leaveAfterMs: 2_000 });
+  let via = 'not the platform\'s answer';
+  if (!got.gaveUp && !got.left && !got.cut) {
+    try {
+      via = JSON.parse(got.body).via;
+    } catch { /* not the platform's answer */ }
+  }
+  assert.equal(via, 'platform', 'the request after a rest goes directly');
+  await s.lane.checked();
+}
+
+/** A stream as it comes through the router, and the requests that asked for one. */
+const STREAM = { 'content-type': 'text/event-stream', 'x-hyai-route-upstream-ms': '7' };
+const wantsStream = (row) => {
+  try {
+    return JSON.parse(row.body).stream === true;
+  } catch {
+    return false;
+  }
+};
 
 /** An agent that gives up on its request after `ms`; resolves once the relay has noticed. */
 async function givenUp(s, ms) {
@@ -159,12 +220,12 @@ async function session(route = () => null, limits = {}) {
     const count = countOk(seen, i);
     if (count) return state.count ? state.count() : count;
     n += 1;
-    return route(seen[i].url, n) || { status: 200, headers: { 'content-type': 'application/json', 'x-hyai-route-upstream-ms': '7' }, body: { via: 'router' } };
+    return route(seen[i].url, n, seen[i]) || { status: 200, headers: { 'content-type': 'application/json', 'x-hyai-route-upstream-ms': '7' }, body: { via: 'router' } };
   }, '/v1');
   const state = { count: null };
   const { lane, says, clock } = await laneOn(router, limits);
   const relay = await startSeatRelay({ baseUrl: platform.base, key: FAKE_KEY, agentKey: TOKEN, seatModels: [SEAT], headers: SEAT_HEADERS, ownerOf: me, sleep: async () => {}, inference: lane });
-  const ask = (p = '/messages', opts = {}) => post(relay.base, p, auth, { model: SEAT, messages: [{ role: 'user', content: 'hi' }] }, opts);
+  const ask = (p = '/messages', { stream = false, ...opts } = {}) => post(relay.base, p, auth, { model: SEAT, ...(stream ? { stream: true } : {}), messages: [{ role: 'user', content: 'hi' }] }, opts);
   const via = async (p) => JSON.parse((await ask(p)).body).via;
   const close = async () => {
     await relay.close();
@@ -269,7 +330,9 @@ test('the test request fails on everything that is not that 200: no admin, not o
   for (const [name, answer, reason] of cases) {
     const r = await server(answer, '/v1');
     try {
-      const got = await probeRouter(r.base, FAKE_KEY, { model: SEAT, timeoutMs: 150 });
+      // An answer gets seconds (a busy CI runner is slow to answer even locally); only the case
+      // that never answers runs into the short wait it is about.
+      const got = await probeRouter(r.base, FAKE_KEY, { model: SEAT, timeoutMs: name === 'no answer in time' ? 300 : 3000 });
       assert.equal(got.ok, false, name);
       assert.match(got.reason, reason, name);
       assert.equal(r.seen.length, 1, `${name}: asked once, never again`);
@@ -408,6 +471,26 @@ test('BLAST_INFERENCE_ENDPOINT names the router before the platform does: the sa
   } finally {
     await good.close();
     await closed.close();
+  }
+});
+
+test('no word in BLAST_INFERENCE_ENDPOINT keeps a session off the router the platform names: direct, off and the like are read as an address and left aside with one line', async () => {
+  const says = [];
+  const say = (l) => says.push(l);
+  const seats = [{ models: [SEAT] }];
+  const router = await server(countOk, '/v1');
+  try {
+    // All seat traffic goes through the router the platform names. A person has no switch for
+    // it: the way around a router that fails is the lane's own.
+    for (const word of ['direct', 'Direct', 'DIRECT', ' direct', 'directly', 'off', 'none', 'false', '0']) {
+      says.length = 0;
+      const lane = await chooseInference({ baseUrl: LOCAL, key: FAKE_KEY, me: { inference_endpoint: router.base }, seats, say, override: word });
+      assert.equal(lane && lane.endpoint, router.base, JSON.stringify(word));
+      assert.equal(says.length, 1, JSON.stringify(word));
+      assert.match(says[0], /^Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to \([^)]+\), so it is not used\.$/, JSON.stringify(word));
+    }
+  } finally {
+    await router.close();
   }
 });
 
@@ -570,7 +653,9 @@ test('sent or not, nobody knows: the agent gets the error it is, the platform ge
   ];
   for (const [name, down, want, why] of cases) {
     let broken = false;
-    const s = await session((url) => (broken ? down(url) : null), { headersMs: 250, refusalMs: 150 });
+    // Waits with room for a busy CI runner (the first answer through the router must arrive),
+    // still well under the three seconds the agent may be kept waiting.
+    const s = await session((url) => (broken ? down(url) : null), { headersMs: 1000, refusalMs: 600 });
     try {
       assert.equal(await s.via(), 'router', name);
       broken = true;
@@ -811,31 +896,39 @@ test('an agent that hangs up after a long silence: that is the router\'s failure
   }
 });
 
-test('the wait for the start of an answer running out twice in a row keeps the session direct; a model answer between them starts the count again', async () => {
-  let silent = true;
-  const s = await session(() => (silent ? { hang: true } : null), { headersMs: 150 });
-  const back = async (ms) => {
-    s.clock.at += ms + 1;
-    assert.equal(await s.via(), 'platform');
-    await s.lane.checked();
-  };
+test('the wait for the start of an answer running out twice keeps the session direct; the first is forgotten only after a whole streamed answer and a quarter of an hour', async () => {
+  // What the router does with a model request: no answer at all, a whole stream, or a small answer that is no stream.
+  let does = 'hang';
+  const route = () => (does === 'hang' ? { hang: true } : does === 'stream' ? { status: 200, headers: STREAM, body: 'data: {"via":"router"}\n\n' } : null);
+  const s = await session(route, { headersMs: 600 });
+  const HOUR = 60 * ROUTER_REST_MS;
   try {
-    assert.equal((await s.ask()).status, 502);
+    assert.equal((await s.ask('/messages', { stream: true })).status, 502);
     assert.deepEqual(s.says, [LINE('no answer in time')]);
-    await back(ROUTER_REST_MS);
-    // The router answers a model request: what was before no longer counts.
-    silent = false;
+    await rested(s);
+    // The router delivers a whole stream, and an hour goes by: what was before no longer counts.
+    does = 'stream';
+    const whole = await s.ask('/messages', { stream: true });
+    assert.equal(whole.status, 200);
+    assert.equal(whole.body, 'data: {"via":"router"}\n\n', 'as the router sent it');
+    s.clock.at += HOUR;
+    does = 'hang';
+    assert.equal((await s.ask('/messages', { stream: true })).status, 502);
+    await rested(s);
+    assert.equal(counts(s.router).length, 2, 'the first wait without an answer since it was forgotten: the router is asked again');
+    // An answer that is no stream (a helper of the agent, a title, a check) says the router is
+    // open, as its count does. It does not say that it delivers what the session is for
+    // (0.36.3), so the hour that goes by changes nothing.
+    does = 'small';
     assert.equal(await s.via(), 'router');
-    silent = true;
-    assert.equal((await s.ask()).status, 502);
-    await back(ROUTER_REST_MS);
-    assert.equal(counts(s.router).length, 2, 'one silence since its last answer: it is asked again');
-    // Now twice with nothing between them.
-    assert.equal((await s.ask()).status, 502);
+    s.clock.at += HOUR;
+    assert.equal(await s.via(), 'router');
+    does = 'hang';
+    assert.equal((await s.ask('/messages', { stream: true })).status, 502);
     const seen = s.router.seen.length;
-    silent = false;
-    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await back(later);
-    assert.equal(s.router.seen.length, seen, 'the session stays direct');
+    does = 'small';
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * HOUR]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'two waits without an answer and no whole stream between them: the session stays direct');
     assert.equal(s.says.length, 1);
   } finally {
     await s.close();
@@ -844,7 +937,7 @@ test('the wait for the start of an answer running out twice in a row keeps the s
 
 test('requests that wait in the same silence are one silence: one event does not close the lane', async () => {
   let silent = true;
-  const s = await session(() => (silent ? { hang: true } : null), { headersMs: 150 });
+  const s = await session(() => (silent ? { hang: true } : null), { headersMs: 600 });
   try {
     // Three requests of one agent (a main turn and two helpers), all sent before anyone knew.
     for (const got of await Promise.all([s.ask(), s.ask(), s.ask()])) assert.equal(got.status, 502);
@@ -904,6 +997,268 @@ test('an answer that starts late is an answer: a model that takes longer than a 
     assert.equal(asked(s.platform).length, 0);
     assert.equal(counts(s.router).length, 0, 'it never rested, so nothing was counted again');
     assert.deepEqual(s.says, []);
+  } finally {
+    await s.close();
+  }
+});
+
+// Blast 0.36.3 (22 Dec 2026): a router that is up and wrong. The independent read of 0.36.2 ran
+// three sessions that never left such a router; they are the first three tests here.
+//   - silent on the streamed requests while small ones are answered: any model answer wiped the
+//     first silent wait, so the second was never reached;
+//   - every answer starts and breaks off: a 2xx at the headers counted as "works", and nobody
+//     told the lane how the answer ended;
+//   - every answer starts and then stops coming: the same.
+// An answer that did not arrive counts like a wait that ended without one, and only a whole
+// streamed answer wipes it.
+
+for (const order of ['next to the main request', 'after the rest, before the next main request']) {
+  test(`a router that is silent on streamed requests and answers the small ones is left at the second silent wait (the helper ${order})`, async () => {
+    // A wait counts as long from 80 ms; the agent's own limit is 300 ms.
+    const s = await session((url, n, row) => (wantsStream(row) ? { hang: true } : null), { silentMs: 80 });
+    const beside = order.startsWith('next');
+    try {
+      for (const turn of [1, 2, 3, 4]) {
+        // One turn of an agent: its main request, a stream, and a helper that is none.
+        const main = s.ask('/messages', { stream: true, giveUpMs: 300 });
+        let helper = null;
+        if (beside) {
+          await new Promise((r) => setTimeout(r, 20));
+          helper = await s.via();
+        }
+        const got = await main;
+        if (turn <= 2) {
+          assert.deepEqual(got, { gaveUp: true }, `turn ${turn}: the router took the main request and gave no answer`);
+          if (beside) assert.equal(helper, 'router', `turn ${turn}: the helper next to it is answered through the router`);
+          await noticed(s);
+        } else {
+          assert.equal(got.status, 200, `turn ${turn}: the main request is answered, directly`);
+          if (beside) assert.equal(helper, 'platform', `turn ${turn}`);
+        }
+        await rested(s);
+        if (!beside) assert.equal(await s.via(), turn === 1 ? 'router' : 'platform', `turn ${turn}: the helper after the rest`);
+      }
+      assert.equal(asked(s.router).filter(wantsStream).length, 2, 'two silent waits, whatever the helpers got: the session stays on the platform');
+      assert.deepEqual(s.says, [LINE('no answer in time')]);
+      const seen = s.router.seen.length;
+      for (const later of [ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+      assert.equal(s.router.seen.length, seen, 'no request and no count goes to the router again');
+    } finally {
+      await s.close();
+    }
+  });
+}
+
+test('a router whose answers start and break off: the first rests it like any failure, the second keeps the session direct', async () => {
+  const s = await session(() => ({ status: 200, headers: STREAM, body: 'event: message_start\ndata: {}\n\n', cut: 30 }));
+  try {
+    const first = await s.ask('/messages', { stream: true });
+    assert.deepEqual({ status: first.status, cut: first.cut }, { status: 200, cut: true }, 'the agent gets the answer as it came: its start, and the break');
+    await noticed(s);
+    assert.deepEqual(s.says, [LINE('the answer broke off')]);
+    s.clock.at += ROUTER_REST_MS / 2;
+    assert.equal(await s.via(), 'platform', 'the agent\'s own retry goes directly');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 0, 'a minute of rest, as after any failure');
+    await rested(s, ROUTER_REST_MS / 2);
+    assert.equal(counts(s.router).length, 1, 'then the free count, and the router is asked again');
+    const second = await s.ask('/messages', { stream: true });
+    assert.equal(second.cut, true);
+    await noticed(s);
+    const seen = s.router.seen.length;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'two answers that broke off and no whole one between them: the session stays direct');
+    assert.equal(asked(s.router).length, 2);
+    assert.equal(asked(s.platform).filter(wantsStream).length, 0, 'an answer that had started is never asked for a second time');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an answer that starts and then stops coming: an agent that leaves it after a long wait met the router\'s failure, and the second such keeps the session direct', async () => {
+  // A wait counts as long from 80 ms; the agent leaves 400 ms after the answer started.
+  const s = await session(() => ({ status: 200, headers: STREAM, stall: true, body: 'event: ping\ndata: {}\n\n' }), { silentMs: 80 });
+  try {
+    for (const turn of [1, 2]) {
+      const got = await s.ask('/messages', { stream: true, leaveAfterMs: 400 });
+      assert.deepEqual({ status: got.status, left: got.left }, { status: 200, left: true }, `turn ${turn}`);
+      await noticed(s);
+      if (turn === 1) {
+        assert.deepEqual(s.says, [LINE('the answer stopped')]);
+        await rested(s);
+        assert.equal(counts(s.router).length, 1, 'one such: after the rest the router is asked again');
+      }
+    }
+    const seen = s.router.seen.length;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'two answers that stopped and no whole one between them: the session stays direct');
+    assert.equal(asked(s.router).length, 2);
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an agent that stops an answer while it still comes met nothing wrong: the router is not rested, however long the answer has run', async () => {
+  // A piece every 20 ms; a wait counts as long from 80 ms; the agent stops 250 ms into the answer.
+  const s = await session(() => ({ status: 200, headers: STREAM, body: 'data: {}\n\n', drip: { every: 20, times: 500 } }), { silentMs: 80 });
+  try {
+    for (const turn of [1, 2, 3]) {
+      const got = await s.ask('/messages', { stream: true, leaveAfterMs: 250 });
+      assert.deepEqual({ status: got.status, left: got.left }, { status: 200, left: true }, `turn ${turn}`);
+      assert.ok(got.body.length > 0, 'pieces came');
+      // The relay has seen the hang-up before the next turn starts.
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(asked(s.router).length, 3, 'every turn went through the router');
+    assert.equal(asked(s.platform).length, 0);
+    assert.equal(counts(s.router).length, 0, 'it never rested, so nothing was counted again');
+    assert.deepEqual(s.says, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an agent\'s hang-up that reaches the request to the router before it reaches the answer is still the agent\'s: no break is counted against the router', async () => {
+  // Node closes the request to the router when the agent's signal goes, and the answer on it
+  // ends with an error. Which is seen first, that error or the agent's side closing, is not
+  // ours to order: the agent's own signal says whose end it was.
+  const { PassThrough } = await import('node:stream');
+  const count = async () => new Response(JSON.stringify({ input_tokens: 1 }), { status: 200, headers: { 'content-type': 'application/json', 'x-hyai-route-upstream-ms': '7' } });
+  const platform = new URL('http://127.0.0.1:8/api/v1/messages');
+  for (const [name, quietMs, said] of [['while the answer still came', 0, []], ['after the answer had stopped for a long time', 120, [LINE('the answer stopped')]]]) {
+    const says = [];
+    const lane = await chooseInference({ baseUrl: LOCAL, key: FAKE_KEY, me: { inference_endpoint: 'http://127.0.0.1:9/v1' }, seats: [{ models: [SEAT] }], say: (l) => says.push(l), fetchImpl: count, silentMs: 80 });
+    let got = null;
+    const send = async (target, { signal }) => {
+      assert.equal(target.port, '9', `${name}: only the router is asked`);
+      got = Object.assign(new PassThrough(), { statusCode: 200, headers: STREAM });
+      signal.addEventListener('abort', () => got.destroy(Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })), { once: true });
+      return got;
+    };
+    const agent = new AbortController();
+    const back = await sendOnSeat(lane, '/v1/messages', platform, send, { method: 'POST', headers: {}, body: Buffer.from('{}'), signal: agent.signal });
+    back.on('error', () => {});
+    back.resume();
+    got.write('event: ping\ndata: {}\n\n');
+    await new Promise((r) => setTimeout(r, quietMs));
+    // The agent hangs up: its signal first (the relay's own handler), and the answer on the
+    // router's side has ended with an error before the relay closes what it passed on.
+    agent.abort();
+    await new Promise((r) => setTimeout(r, 10));
+    back.destroy();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(says, said, name);
+    assert.equal(Boolean(lane.target('POST', '/v1/messages')), said.length === 0, `${name}: ${said.length ? 'the router rests' : 'the router is not rested'}`);
+  }
+});
+
+test('a break that was the network\'s and not the router\'s is forgotten: a laptop that slept three times in a day, with whole answers between, stays on the router', async () => {
+  let breaks = true;
+  const s = await session(() => (breaks ? { status: 200, headers: STREAM, body: 'data: {}\n\n', cut: 30 } : { status: 200, headers: STREAM, body: 'data: {"via":"router"}\n\n' }));
+  try {
+    for (const sleep of [1, 2, 3]) {
+      // Hours apart: the answer that was coming when the lid closed breaks.
+      s.clock.at += 3 * 60 * ROUTER_REST_MS;
+      breaks = true;
+      assert.equal((await s.ask('/messages', { stream: true })).cut, true, `sleep ${sleep}: the answer that was coming breaks`);
+      await noticed(s);
+      breaks = false;
+      await rested(s);
+      const whole = await s.ask('/messages', { stream: true });
+      assert.equal(whole.body, 'data: {"via":"router"}\n\n', `sleep ${sleep}: the next answer comes whole, through the router`);
+    }
+    assert.equal(asked(s.router).length, 6, 'each break is the first again');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a quarter of an hour is the line: a second answer that does not arrive one millisecond before it keeps the session direct, one on it is the first again', async () => {
+  for (const [after, back] of [[ROUTER_FORGET_MS - 1, false], [ROUTER_FORGET_MS, true]]) {
+    let breaks = true;
+    const s = await session(() => (breaks ? { status: 200, headers: STREAM, body: 'data: {}\n\n', cut: 30 } : { status: 200, headers: STREAM, body: 'data: {"via":"router"}\n\n' }));
+    try {
+      const first = s.clock.at;
+      assert.equal((await s.ask('/messages', { stream: true })).cut, true);
+      await noticed(s);
+      breaks = false;
+      await rested(s);
+      assert.equal((await s.ask('/messages', { stream: true })).body, 'data: {"via":"router"}\n\n', 'a whole stream after the first');
+      s.clock.at = first + after;
+      breaks = true;
+      assert.equal((await s.ask('/messages', { stream: true })).cut, true);
+      await noticed(s);
+      breaks = false;
+      await rested(s, ROUTER_REST_MAX_MS);
+      assert.equal(counts(s.router).length, back ? 2 : 1, back ? 'forgotten: the router is counted and asked again' : 'not forgotten: the session stays direct');
+      const before = asked(s.router).length;
+      await s.ask('/messages', { stream: true });
+      assert.equal(asked(s.router).length, back ? before + 1 : before, back ? 'the next turn goes through the router' : 'the next turn goes directly');
+    } finally {
+      await s.close();
+    }
+  }
+});
+
+test('a turn that waits a long silence out while a small request next to it is refused at once: the wait is counted for itself, and the second keeps the session direct', async () => {
+  // The independent read's fourth run. The small request's failure is counted first, and the
+  // turn was sent before it: one failure, as before, and an answer that did not arrive all the
+  // same. A wait counts as long from 80 ms; the agent's own limit is 300 ms.
+  const page = { status: 500, headers: { 'content-type': 'text/html' }, body: '<html>500</html>' };
+  const s = await session((url, n, row) => (wantsStream(row) ? { hang: true } : page), { silentMs: 80 });
+  try {
+    for (const turn of [1, 2, 3, 4]) {
+      const main = s.ask('/messages', { stream: true, giveUpMs: 300 });
+      await new Promise((r) => setTimeout(r, 20));
+      const helper = await s.ask('/messages');
+      const got = await main;
+      if (turn <= 2) {
+        assert.equal(helper.status, 500, `turn ${turn}: the small request gets the router's page as it came`);
+        assert.deepEqual(got, { gaveUp: true }, `turn ${turn}: the router took the turn and gave no answer`);
+        // The lane rests since the small request failed, so there is nothing to wait for but
+        // time: the relay sees the turn's hang-up a moment after the agent left.
+        await new Promise((r) => setTimeout(r, 150));
+        await noticed(s);
+      } else {
+        assert.equal(got.status, 200, `turn ${turn}: the turn is answered, directly`);
+        assert.equal(helper.status, 200, `turn ${turn}: the small request is answered, directly`);
+      }
+      await rested(s, 2 * ROUTER_REST_MS);
+    }
+    assert.equal(asked(s.router).filter(wantsStream).length, 2, 'two turns waited in vain, whatever was counted first: the session stays on the platform');
+    assert.deepEqual(s.says, [LINE('HTTP 500')]);
+    const seen = s.router.seen.length;
+    for (const later of [ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'no request and no count goes to the router again');
+  } finally {
+    await s.close();
+  }
+});
+
+test('a router that delivers some answers and not others: the second that does not arrive within a quarter of an hour keeps the session direct, whatever arrived whole between them', async () => {
+  // What makes a router up and wrong need not be the kind of request: a router that is busy
+  // inside can lose one answer in a few. A whole stream between two losses is no reason to go on.
+  let breaks = true;
+  const s = await session(() => (breaks ? { status: 200, headers: STREAM, body: 'data: {}\n\n', cut: 30 } : { status: 200, headers: STREAM, body: 'data: {"via":"router"}\n\n' }));
+  try {
+    assert.equal((await s.ask('/messages', { stream: true })).cut, true);
+    await noticed(s);
+    breaks = false;
+    await rested(s);
+    for (const turn of [1, 2, 3]) assert.equal((await s.ask('/messages', { stream: true })).body, 'data: {"via":"router"}\n\n', `turn ${turn} arrives whole, through the router`);
+    // A few minutes after the first: the next one that breaks.
+    s.clock.at += 5 * ROUTER_REST_MS;
+    breaks = true;
+    assert.equal((await s.ask('/messages', { stream: true })).cut, true);
+    await noticed(s);
+    breaks = false;
+    const seen = s.router.seen.length;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'the session stays direct: no request and no count goes to the router again');
+    assert.equal(s.says.length, 1);
   } finally {
     await s.close();
   }
@@ -1175,7 +1530,7 @@ test('the lane relay keeps the same rule: sent or not, nobody knows, so the answ
     const platform = await server(() => ({ status: 200, body: { via: 'platform' } }), '/api/v1');
     const own = await server(() => ({ status: 200, body: { via: 'own' } }), '/v1');
     const router = await server((seen, i) => countOk(seen, i) || (broken ? down() : { status: 200, body: { via: 'router' } }), '/v1');
-    const { lane, says } = await laneOn(router, { headersMs: 250 });
+    const { lane, says } = await laneOn(router, { headersMs: 1000 });
     const relay = await startLaneRelay({ ownBase: own.root, seatBase: `${platform.root}/api`, key: FAKE_KEY, seatModels: [SEAT], fallback: SEAT, headers: SEAT_HEADERS, token: TOKEN, ownerOf: me, sleep: async () => {}, inference: lane });
     const ask = () => post(relay.base, '/v1/messages', { 'x-hyai-relay': TOKEN, authorization: 'Bearer own-login-FAKE' }, { model: SEAT, messages: [] });
     try {
@@ -1361,6 +1716,16 @@ test('the variable in the shell names the router for the launch and never reache
     assert.equal(router.seen.length, 0, 'the router is the seat\'s: a pay as you go launch is not asked');
     assert.equal(paid.calls[0].options.env.BLAST_INFERENCE_ENDPOINT, undefined);
 
+    // No word in the variable is a switch: with `direct` the session runs through the router the
+    // platform names, like with any other text that is not that router's address.
+    router.seen.length = 0;
+    const word = await launch('claude', ['-p', 'hi'], { router, setup: (e) => { e.BLAST_INFERENCE_ENDPOINT = 'direct'; } });
+    assert.equal(word.status, 0, word.error ? word.error.message : word.text);
+    assert.equal(word.started[0].inference && word.started[0].inference.endpoint, router.base, 'through the router');
+    assert.match(word.text, /^blast code: Blast: BLAST_INFERENCE_ENDPOINT names a Blast router this version does not send to \([^)]+\), so it is not used\.$/m);
+    assert.equal(word.calls[0].options.env.BLAST_INFERENCE_ENDPOINT, undefined, 'the agent does not inherit the variable');
+    router.seen.length = 0;
+
     // A variable somebody forgot, with an address this version does not send to (0.36.2): left
     // aside with one line, and the session runs through the router the platform names.
     const stale = await launch('claude', ['-p', 'hi'], { router, setup: (e) => { e.BLAST_INFERENCE_ENDPOINT = 'https://router.example/v1'; } });
@@ -1372,5 +1737,141 @@ test('the variable in the shell names the router for the launch and never reache
     assert.equal(stale.calls[0].options.env.BLAST_INFERENCE_ENDPOINT, undefined);
   } finally {
     await router.close();
+  }
+});
+
+// The second independent read (23 Dec 2026), before the release. Each test here was red on the
+// code it was given and is green on the change below it.
+
+test('a router that takes a turn, stays silent a long time and then cuts the connection gave no answer: the second such keeps the session direct', async () => {
+  // A wait counts as long from 80 ms; the router cuts the connection 150 ms after it read the
+  // request, long before the lane's own limit for the start of an answer.
+  const s = await session((url, n, row) => (wantsStream(row) ? { reset: new Promise((r) => setTimeout(r, 150)) } : null), { silentMs: 80 });
+  try {
+    for (const turn of [1, 2]) {
+      const got = await s.ask('/messages', { stream: true });
+      assert.equal(got.status, 502, `turn ${turn}: the agent hears that the router failed`);
+      await noticed(s);
+      if (turn === 1) await rested(s);
+    }
+    const seen = s.router.seen.length;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'two long waits that ended in a cut connection: the session stays direct');
+    assert.equal(asked(s.platform).filter(wantsStream).length, 0, 'a turn the router took is never sent to the platform as well');
+    assert.equal(s.says.length, 1);
+  } finally {
+    await s.close();
+  }
+});
+
+test('an answer the agent does not read for a while is no silence of the router: an agent that then leaves it met nothing wrong', async () => {
+  const { PassThrough } = await import('node:stream');
+  const count = async () => new Response(JSON.stringify({ input_tokens: 1 }), { status: 200, headers: { 'content-type': 'application/json', 'x-hyai-route-upstream-ms': '7' } });
+  const platform = new URL('http://127.0.0.1:8/api/v1/messages');
+  const says = [];
+  const lane = await chooseInference({ baseUrl: LOCAL, key: FAKE_KEY, me: { inference_endpoint: 'http://127.0.0.1:9/v1' }, seats: [{ models: [SEAT] }], say: (l) => says.push(l), fetchImpl: count, silentMs: 80 });
+  let got = null;
+  const send = async (target, { signal }) => {
+    got = Object.assign(new PassThrough(), { statusCode: 200, headers: STREAM });
+    signal.addEventListener('abort', () => got.destroy(Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' })), { once: true });
+    return got;
+  };
+  const agent = new AbortController();
+  const back = await sendOnSeat(lane, '/v1/messages', platform, send, { method: 'POST', headers: {}, body: Buffer.from('{}'), signal: agent.signal });
+  back.on('error', () => {});
+  // The router sends the whole answer at once: more than the relay holds for an agent that does
+  // not read, so the rest waits in the router's connection.
+  for (let i = 0; i < 200; i += 1) got.write(`data: ${'x'.repeat(1000)}\n\n`);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(got.isPaused(), 'the agent does not read: the answer waits on it');
+  // Longer than a long wait, with nothing new from the router: it had sent everything.
+  await new Promise((r) => setTimeout(r, 250));
+  agent.abort();
+  await new Promise((r) => setTimeout(r, 10));
+  back.destroy();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(says, [], 'nothing to say');
+  assert.ok(lane.target('POST', '/v1/messages'), 'the router is not rested');
+});
+
+test('two answers that break apart are two, also when the second was asked for before the first broke: an answer that still came after the first break broke on its own', async () => {
+  let n = 0;
+  const s = await session((url, i, row) => {
+    if (!wantsStream(row)) return null;
+    n += 1;
+    if (n === 1) return { status: 200, headers: STREAM, body: 'data: {}\n\n', cut: 30 };
+    if (n === 2) return { status: 200, headers: STREAM, body: 'data: {}\n\n', drip: { every: 20, times: 500 }, cut: 300 };
+    return null;
+  });
+  try {
+    const a = s.ask('/messages', { stream: true });
+    await new Promise((r) => setTimeout(r, 10));
+    const b = s.ask('/messages', { stream: true });
+    assert.equal((await a).cut, true);
+    await noticed(s);
+    // More than a minute later the second answer still comes; then it breaks as well.
+    s.clock.at += ROUTER_REST_MS + 1;
+    assert.equal((await b).cut, true);
+    await new Promise((r) => setTimeout(r, 20));
+    const seen = s.router.seen.length;
+    for (const later of [2 * ROUTER_REST_MS, ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+    assert.equal(s.router.seen.length, seen, 'two breaks and no whole answer between them: the session stays direct');
+    assert.equal(asked(s.router).length, 2);
+    assert.equal(asked(s.platform).filter(wantsStream).length, 0, 'an answer that had started is never asked for a second time');
+  } finally {
+    await s.close();
+  }
+});
+
+for (const [name, empty] of [['an empty stream', { status: 200, headers: STREAM, body: '' }], ['a 204 that calls itself a stream', { status: 204, headers: STREAM, body: '' }]]) {
+  test(`${name} is no answer that arrived: it lets no earlier loss be forgotten`, async () => {
+    let mode = 'cut';
+    const s = await session(() => (mode === 'cut' ? { status: 200, headers: STREAM, body: 'data: {}\n\n', cut: 30 } : empty));
+    try {
+      const first = s.clock.at;
+      assert.equal((await s.ask('/messages', { stream: true })).cut, true);
+      await noticed(s);
+      mode = 'empty';
+      await rested(s);
+      const got = await s.ask('/messages', { stream: true });
+      assert.deepEqual({ status: got.status, body: got.body }, { status: empty.status, body: '' }, 'the agent gets what came');
+      s.clock.at = first + ROUTER_FORGET_MS;
+      mode = 'cut';
+      assert.equal((await s.ask('/messages', { stream: true })).cut, true);
+      await noticed(s);
+      const seen = s.router.seen.length;
+      for (const later of [ROUTER_REST_MAX_MS, 24 * 60 * ROUTER_REST_MS]) await rested(s, later);
+      assert.equal(s.router.seen.length, seen, 'no answer arrived between the two losses: the session stays direct');
+    } finally {
+      await s.close();
+    }
+  });
+}
+
+test('a count that was on its way when an answer broke off does not vouch for the router: after the new rest it is counted again', async () => {
+  let n = 0;
+  const s = await session(() => {
+    n += 1;
+    // The first answer comes and breaks off later, while the count after the rest is on its way;
+    // the second request fails at once.
+    if (n === 1) return { status: 200, headers: STREAM, body: 'data: {}\n\n', drip: { every: 20, times: 500 }, cut: 300 };
+    if (n === 2) return { status: 500, headers: { 'content-type': 'text/html' }, body: '<html>500</html>' };
+    return null;
+  });
+  try {
+    const coming = s.ask('/messages', { stream: true });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal((await s.ask('/messages')).status, 500);
+    await noticed(s);
+    s.state.count = () => ({ wait: 600, status: 200, body: { input_tokens: 3 } });
+    s.clock.at += ROUTER_REST_MS + 1;
+    assert.equal(await s.via(), 'platform', 'the request that finds the rest over goes directly and starts the count');
+    assert.equal((await coming).cut, true, 'the answer broke off while the count was on its way');
+    await s.lane.checked();
+    assert.equal(counts(s.router).length, 1);
+    await rested(s, ROUTER_REST_MAX_MS);
+    assert.equal(counts(s.router).length, 2, 'after the new rest a count of its own, not the one from before the break');
+  } finally {
+    await s.close();
   }
 });

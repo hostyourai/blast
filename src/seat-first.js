@@ -31,6 +31,21 @@ export function takeTeamRouter(args = []) {
   return { args: [...args.slice(0, at), ...args.slice(at + 1)], teamRouter: true };
 }
 
+/**
+ * The word for a start that may only run on a Blast seat (22 Dec 2026): what T3 Code's provider
+ * starts (t3-seat.js), long after the person said yes to it. A choice in blast use for something
+ * else is left aside, and without a seat nothing starts, also with the stored pay as you go opt-in.
+ */
+export const SEAT_ONLY = '--seat-only';
+
+/** `--seat-only` among blast's own arguments (before any `--`), taken out of what the agent gets. */
+export function takeSeatOnly(args = []) {
+  const stop = args.indexOf('--');
+  const at = args.indexOf(SEAT_ONLY);
+  if (at < 0 || (stop >= 0 && at > stop)) return { args, seatOnly: false };
+  return { args: [...args.slice(0, at), ...args.slice(at + 1)], seatOnly: true };
+}
+
 /** The command that starts this launch on the team router. */
 export function teamRouterCommand(agent = null) {
   return `blast${agent ? ` run ${agent}` : ''} ${TEAM_ROUTER}`;
