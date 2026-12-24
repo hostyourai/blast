@@ -11,7 +11,9 @@ import { HELP } from '../src/commands/help.js';
 import { VERSION } from '../src/version.js';
 import { UserError } from '../src/errors.js';
 import { AGENT_KEY, buildConfig, findBinary, isSession, parseVersion, prepareLaunch, relayPort, sessionArgs, startSession } from '../src/adapters/hermes.js';
-import { peerUid, routerTarget, startRouterRelay, uidFromLsof, uidFromProcNet } from '../src/router-relay.js';
+import { ownerProblem, peerUid, routerTarget, startPassthroughRelay, startRouterRelay, uidFromLsof, uidFromProcNet, uidViaLsof } from '../src/router-relay.js';
+import { RELAY_HEADER, startLaneRelay } from '../src/lane-relay.js';
+import { startSeatRelay } from '../src/seat-relay.js';
 import { FAKE_KEY, allFiles, cleanup, fixtureRows, mockRouter, sink, tempEnv } from './helpers.js';
 
 // Hermes Agent (29 Nov 2026): `hyai run hermes` starts Hermes on the user's own
@@ -167,6 +169,56 @@ test('peerUid reads the owner of the other end; the parsers take only the exact 
   } finally {
     client.destroy();
     server.close();
+  }
+});
+
+// lsof exits 1 when it met any error, also when it did list the connection, and without -b it waits
+// on a network drive that is slow to answer (24 Dec 2026): both made blast refuse the user's own agent.
+test('uidViaLsof takes the answer lsof gave, whatever its exit code, and nothing else', async () => {
+  const dir = tempEnv().HOME;
+  const fakeLsof = (name, lines, code) => {
+    const bin = path.join(dir, name);
+    fs.writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > '${bin}.args'\necho "lsof: WARNING: can't stat() smbfs file system" >&2\ncat <<'END'\n${lines.join('\n')}\nEND\nexit ${code}\n`, { mode: 0o755 });
+    return bin;
+  };
+  const mine = 'n127.0.0.1:54321->127.0.0.1:20001';
+  const found = fakeLsof('found', ['p10', 'u501', 'f13', mine], 1);
+  assert.equal(await uidViaLsof(54321, 20001, found), 501);
+  assert.equal(await uidViaLsof(54321, 20001, fakeLsof('clean', ['p10', 'u501', 'f13', mine], 0)), 501);
+  assert.equal(await uidViaLsof(54321, 20001, fakeLsof('other-user', ['p10', 'u502', 'f13', mine], 1)), 502, 'the owner lsof names, not ours');
+  assert.equal(await uidViaLsof(54321, 20001, fakeLsof('other-connection', ['p10', 'u501', 'f13', 'n127.0.0.1:54322->127.0.0.1:20001'], 1)), null);
+  assert.equal(await uidViaLsof(54321, 20001, fakeLsof('no-owner', ['p10', 'u501', 'f3', 'n127.0.0.1:1->127.0.0.1:2', 'p11', 'f13', mine], 1)), null, 'never the owner of the process before it');
+  assert.equal(await uidViaLsof(54321, 20001, fakeLsof('nothing', [], 1)), null);
+  assert.equal(await uidViaLsof(54321, 20001, path.join(dir, 'no-such-lsof')), null);
+  // -b: no stat() on a mounted drive that may hang; -w: no warnings about what -b leaves out.
+  const args = fs.readFileSync(`${found}.args`, 'utf8').split('\n');
+  assert.ok(args.includes('-b') && args.includes('-w'), args.join(' '));
+});
+
+test('every relay refuses an owner it cannot find, and does not call it another user', async () => {
+  assert.equal(ownerProblem(501, 501, 'blast'), null);
+  assert.match(ownerProblem(null, 501, 'blast'), /Restart the agent/, 'a refused connection stays refused');
+  assert.match(ownerProblem(502, 501, 'blast'), /blast session of another user/);
+  const token = 'relay-token';
+  const base = 'http://127.0.0.1:9/api/v1';
+  const start = {
+    router: (ownerOf) => startRouterRelay({ baseUrl: base, key: FAKE_KEY, agentKey: token, ownerOf }),
+    passthrough: (ownerOf) => startPassthroughRelay({ baseUrl: base, key: FAKE_KEY, ownerOf }),
+    seat: (ownerOf) => startSeatRelay({ baseUrl: base, key: FAKE_KEY, agentKey: token, seatModels: ['m'], ownerOf }),
+    lane: (ownerOf) => startLaneRelay({ seatBase: base, key: FAKE_KEY, seatModels: ['m'], fallback: 'm', token, ownerOf }),
+  };
+  for (const [name, relayWith] of Object.entries(start)) {
+    for (const [owner, text] of [[null, /could not check/], [process.getuid() + 1, /another user/]]) {
+      const relay = await relayWith(async () => owner);
+      try {
+        const res = await rawRequest(relay.port, { headers: { authorization: `Bearer ${token}`, [RELAY_HEADER]: token } });
+        assert.equal(res.status, 403, `${name} ${owner}`);
+        assert.match(res.text, text, `${name} ${owner}`);
+        if (owner === null) assert.doesNotMatch(res.text, /another user/, name);
+      } finally {
+        await relay.close();
+      }
+    }
   }
 });
 

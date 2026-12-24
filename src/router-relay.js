@@ -74,10 +74,23 @@ export function uidFromProcNet(text, from, to) {
 export function uidFromLsof(text, from, to) {
   let uid = null;
   for (const line of String(text).split('\n')) {
-    if (line.startsWith('u')) uid = Number(line.slice(1));
+    if (line.startsWith('p')) uid = null; // the next process: never the owner of the one before it
+    else if (line.startsWith('u')) uid = Number(line.slice(1));
     else if (line === `n127.0.0.1:${from}->127.0.0.1:${to}`) return uid;
   }
   return null;
+}
+
+/**
+ * The uid lsof gives for the socket from 127.0.0.1:`from` to 127.0.0.1:`to`, or null. Its exit code
+ * says nothing about that: lsof exits 1 when it met any error, also when it did list the
+ * connection. -b keeps it off calls that wait on a mounted drive: lsof gives a network drive that
+ * does not answer 15 seconds, longer than the timeout here. -w leaves out its warnings about that.
+ */
+export function uidViaLsof(from, to, bin = '/usr/sbin/lsof') {
+  return new Promise((resolve) => {
+    execFile(bin, ['-b', '-w', '-nP', `-iTCP@127.0.0.1:${from}`, '-sTCP:ESTABLISHED', '-Fun'], { timeout: 5000 }, (e, out) => resolve(uidFromLsof(out, from, to)));
+  });
 }
 
 /**
@@ -91,12 +104,15 @@ export function peerUid(socket) {
   if (process.platform === 'linux') {
     return fs.promises.readFile('/proc/net/tcp', 'utf8').then((text) => uidFromProcNet(text, from, to), () => null);
   }
-  if (process.platform === 'darwin') {
-    return new Promise((resolve) => {
-      execFile('/usr/sbin/lsof', ['-nP', `-iTCP@127.0.0.1:${from}`, '-sTCP:ESTABLISHED', '-Fun'], { timeout: 5000 }, (e, out) => resolve(e ? null : uidFromLsof(out, from, to)));
-    });
-  }
+  if (process.platform === 'darwin') return uidViaLsof(from, to);
   return Promise.resolve(null);
+}
+
+/** Why a relay of `name` (hyai, blast) that runs as `uid` refuses a connection of `owner`, or null. */
+export function ownerProblem(owner, uid, name) {
+  if (owner === uid) return null;
+  if (owner === null) return `${name} could not check that this connection comes from your own user, so it refused it. Restart the agent to try again.`;
+  return `This address belongs to a ${name} session of another user.`;
 }
 
 function listen(server, port) {
@@ -178,9 +194,10 @@ export async function startRouterRelay({ baseUrl, key, agentKey, port = 0, heade
       return;
     }
     if (!owners.has(req.socket)) owners.set(req.socket, ownerOf(req.socket));
-    if ((await owners.get(req.socket)) !== uid) {
+    const refused = ownerProblem(await owners.get(req.socket), uid, 'hyai');
+    if (refused) {
       req.resume();
-      answer(res, 403, 'This address belongs to a hyai session of another user.');
+      answer(res, 403, refused);
       return;
     }
     const target = routerTarget(baseUrl, req.url);
@@ -226,9 +243,10 @@ export async function startPassthroughRelay({ baseUrl, key, headers = {}, ownerO
     if (!checkLocalRequest(req, res, server.address().port)) return;
     if (uid !== null) {
       if (!owners.has(req.socket)) owners.set(req.socket, ownerOf(req.socket));
-      if ((await owners.get(req.socket)) !== uid) {
+      const refused = ownerProblem(await owners.get(req.socket), uid, 'hyai');
+      if (refused) {
         req.resume();
-        answer(res, 403, 'This address belongs to a hyai session of another user.');
+        answer(res, 403, refused);
         return;
       }
     }

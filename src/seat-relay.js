@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import { sendOnSeat } from './blast-router.js';
-import { peerUid, routerTarget } from './router-relay.js';
+import { ownerProblem, peerUid, routerTarget } from './router-relay.js';
 import { IN_LINE, noticeFrom } from './busy.js';
 import { SEAT_CONFLICT, SEAT_ENDED, SEAT_ONE_MACHINE, errorCode, errorMessage, signalOf } from './seat-signals.js';
 
@@ -406,9 +406,10 @@ export async function startSeatRelay({ baseUrl, key, agentKey = newRelayToken(),
       return;
     }
     if (!owners.has(req.socket)) owners.set(req.socket, ownerOf(req.socket));
-    if ((await owners.get(req.socket)) !== uid) {
+    const refused = ownerProblem(await owners.get(req.socket), uid, 'blast');
+    if (refused) {
       req.resume();
-      answer(res, 403, 'This address belongs to a blast session of another user.');
+      answer(res, 403, refused);
       return;
     }
     const target = routerTarget(baseUrl, req.url);

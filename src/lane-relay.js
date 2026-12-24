@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { sendOnSeat } from './blast-router.js';
-import { peerUid } from './router-relay.js';
+import { ownerProblem, peerUid } from './router-relay.js';
 import { HOSTYOURAI } from './routers.js';
 import { forwardOnSeat, pipeTo, traceContext } from './seat-relay.js';
 
@@ -224,9 +224,10 @@ export async function startLaneRelay({ ownBase = ANTHROPIC, seatBase, key, seatM
       return;
     }
     if (!owners.has(req.socket)) owners.set(req.socket, ownerOf(req.socket));
-    if ((await owners.get(req.socket)) !== uid) {
+    const refused = ownerProblem(await owners.get(req.socket), uid, 'blast');
+    if (refused) {
       req.resume();
-      answer(res, 403, 'This address belongs to a blast session of another user.');
+      answer(res, 403, refused);
       return;
     }
     const bare = req.url.split('?')[0];

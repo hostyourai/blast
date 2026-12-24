@@ -1,6 +1,6 @@
 {
   "name": "@hostyourai/code",
-  "version": "0.39.0",
+  "version": "0.39.1",
   "description": "blast: run your own coding agent (Claude Code, Codex, OpenCode, Pi, Hermes Agent, T3 Code, Antigravity CLI) on open models hosted in Europe, through HostYourAI. Also runs as hyai.",
   "private": true,
   "type": "module",

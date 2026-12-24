@@ -13,6 +13,16 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-24
+
+### Fixed
+- On a Mac, your own agent is no longer refused with "This address belongs to a
+  blast session of another user" when `lsof` reports an error, or when it waits
+  on a network drive that is slow to answer. blast now uses the answer `lsof`
+  gives next to an error and does not let it wait on drives. When it cannot find
+  out whose connection it is, it still refuses it, and says that it could not
+  check.
+
 ## [0.39.0] - 2026-12-24
 
 ### Changed
