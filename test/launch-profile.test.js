@@ -78,7 +78,98 @@ test('Claude Code on a seat: the watchdog waits 15 minutes, and the budget goes 
     // tool_budget off: none of it.
     const off = claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env, cacheDir, telemetry: SEAT, toolBudget: false, cwd: env.HOME });
     assert.equal(off.env.MAX_MCP_OUTPUT_TOKENS, undefined);
-    assert.equal(settingsFile(off), null, 'no picker, no budget: no settings file, as before');
+    assert.equal(settingsFile(off).bashOutputMaxChars, undefined, 'no budget; the file holds the seat session\'s permissions (24 Dec 2026)');
+  } finally {
+    cleanup(env);
+  }
+});
+
+// 24 Dec 2026, Claude Code in a Blast seat session: nothing ran on its own, and the API credits
+// and a connector warning sat at the top. Auto mode asks Anthropic's own
+// server check, which needs a Claude model: on a seat every command stopped at "Auto mode can't
+// check actions in this session". A seat session starts in accept edits with Claude Code's own
+// sandbox (commands in it run without asking), without claude.ai connectors (the own login is out
+// of a seat session, so they could not load and only warned), and with a line that says the seat
+// is prepaid. A choice of the person's own wins, except auto mode, which cannot work on a seat.
+test('Claude Code on a seat: accept edits with the sandbox, no connectors, a prepaid line; the person\'s own choice wins', () => {
+  const env = tempEnv();
+  try {
+    const cacheDir = path.join(env.HOME, 'cache');
+    const seat = claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env, cacheDir, telemetry: SEAT, cwd: env.HOME, platform: 'darwin' });
+    const file = settingsFile(seat);
+    assert.equal(file.permissions.defaultMode, 'acceptEdits');
+    assert.deepEqual(file.sandbox, { enabled: true, autoAllowBashIfSandboxed: true });
+    assert.equal(file.disableClaudeAiConnectors, true);
+    assert.equal(file.statusLine.type, 'command');
+    assert.equal(file.statusLine.command, 'echo "Blast seat: prepaid and not billed per token"', 'quoted: one line in sh and PowerShell too');
+    assert.ok(!/\bhyai\b|\blast\b/.test(file.statusLine.command), 'a fixed line: it asks the router nothing on a redraw');
+    assert.equal(seat.notes.filter((n) => n.startsWith('permissions:')).length, 1);
+    // The header Claude Code draws is the row's label then "API Usage Billing", which nothing turns
+    // off: on a seat the label says it is the seat, and the row says it is prepaid.
+    const row = { model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', label: 'DeepSeek V4.1 Flash 1214', description: 'deepseek-ai/DeepSeek-V4.1-Flash-1214, HostYourAI router, 262k context' };
+    const named = settingsFile(claude.prepareLaunch({ bin: '/bin/claude', config: { ...claudeConfig, picker: [row] }, key: FAKE_KEY, env, cacheDir, telemetry: SEAT, cwd: env.HOME, platform: 'darwin' }));
+    assert.equal(named.modelPicker.options[0].label, 'Blast seat: DeepSeek V4.1 Flash 1214');
+    assert.equal(named.modelPicker.options[0].description, 'deepseek-ai/DeepSeek-V4.1-Flash-1214, your Blast seat (prepaid), 262k context');
+    const offSeat = settingsFile(claude.prepareLaunch({ bin: '/bin/claude', config: { ...claudeConfig, picker: [row] }, key: FAKE_KEY, env, cacheDir, cwd: env.HOME, platform: 'darwin' }));
+    assert.equal(offSeat.modelPicker.options[0].label, 'DeepSeek V4.1 Flash 1214', 'pay as you go and team routers keep the label');
+    // Off a seat (a team router), and on the own login (both lanes): none of it.
+    const router = claude.prepareLaunch({ bin: '/bin/claude', config: { ...claudeConfig, picker: [{ model: 'm', label: 'm', description: 'd' }] }, key: FAKE_KEY, env, cacheDir, cwd: env.HOME, platform: 'darwin' });
+    const routerFile = settingsFile(router) || {};
+    assert.equal(routerFile.permissions, undefined);
+    assert.equal(routerFile.sandbox, undefined);
+    assert.equal(routerFile.disableClaudeAiConnectors, undefined);
+    const lane = claude.prepareLaneLaunch({ bin: '/bin/claude', relay: { base: 'http://127.0.0.1:1', token: 't' }, picker: [{ model: 'm' }], env, cacheDir, cwd: env.HOME });
+    assert.equal(settingsFile(lane).permissions, undefined, 'the own login can run auto mode on a Claude model');
+    // Their own: a mode on the command line, a mode, a sandbox, connectors and a status line in
+    // their settings. Auto mode in their settings is replaced, with the reason in the note.
+    const typed = claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env, cacheDir, telemetry: SEAT, cwd: env.HOME, platform: 'darwin', args: ['--permission-mode', 'plan'] });
+    assert.equal((settingsFile(typed).permissions || {}).defaultMode, undefined);
+    const project = path.join(env.HOME, 'project');
+    fs.mkdirSync(path.join(project, '.claude'), { recursive: true });
+    const launchIn = (cwd, extra = {}) => claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env, cacheDir, telemetry: SEAT, cwd, platform: 'darwin', ...extra });
+    const write = (dir, json) => fs.writeFileSync(path.join(dir, '.claude', 'settings.json'), JSON.stringify(json));
+    // Each of their own settings alone (second read of 24 Dec 2026: one guard must not hide another).
+    write(project, { permissions: { defaultMode: 'default' } });
+    assert.equal((settingsFile(launchIn(project)).permissions || {}).defaultMode, undefined, 'their mode');
+    write(project, { sandbox: { enabled: false } });
+    const noSandbox = settingsFile(launchIn(project));
+    assert.equal(noSandbox.permissions.defaultMode, 'acceptEdits');
+    assert.equal(noSandbox.sandbox, undefined, 'their sandbox setting');
+    write(project, { disableClaudeAiConnectors: false });
+    assert.equal(settingsFile(launchIn(project)).disableClaudeAiConnectors, undefined, 'their connectors');
+    write(project, { statusLine: { type: 'command', command: 'echo mine' } });
+    assert.equal(settingsFile(launchIn(project)).statusLine, undefined, 'their status line');
+    write(project, { permissions: { defaultMode: 'auto' } });
+    const auto = launchIn(project);
+    assert.equal(settingsFile(auto).permissions.defaultMode, 'acceptEdits');
+    assert.ok(auto.notes.some((n) => /^permissions:.*auto mode/.test(n)));
+    // Auto in the project over plan of their own in the user's file: their plan stays, whichever
+    // of the two Claude Code applies.
+    fs.mkdirSync(path.join(env.HOME, '.claude'), { recursive: true });
+    fs.writeFileSync(path.join(env.HOME, '.claude', 'settings.json'), JSON.stringify({ permissions: { defaultMode: 'plan' } }));
+    assert.equal((settingsFile(launchIn(project)).permissions || {}).defaultMode, undefined, 'a plan of their own stays');
+    fs.rmSync(path.join(env.HOME, '.claude', 'settings.json'));
+    // Started in a folder under the repository: the repository's settings count too.
+    write(project, { permissions: { defaultMode: 'default' } });
+    fs.mkdirSync(path.join(project, '.git'));
+    const sub = path.join(project, 'src', 'deep');
+    fs.mkdirSync(sub, { recursive: true });
+    assert.equal((settingsFile(launchIn(sub)).permissions || {}).defaultMode, undefined, 'the repository root\'s mode');
+    // No sandbox where Claude Code has none: Windows, and Linux without bubblewrap. Edits still go
+    // without asking; commands ask, as they would.
+    const windows = settingsFile(claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env: { ...env, PATH: '' }, cacheDir, telemetry: SEAT, cwd: env.HOME, platform: 'win32' }));
+    assert.equal(windows.permissions.defaultMode, 'acceptEdits');
+    assert.equal(windows.sandbox, undefined);
+    const linux = settingsFile(claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env: { ...env, PATH: '' }, cacheDir, telemetry: SEAT, cwd: env.HOME, platform: 'linux' }));
+    assert.equal(linux.sandbox, undefined);
+    // Claude Code's sandbox on Linux needs bubblewrap and socat, both.
+    const tools = path.join(env.HOME, 'tools');
+    fs.mkdirSync(tools);
+    fs.writeFileSync(path.join(tools, 'bwrap'), '');
+    const linuxOn = (dir) => settingsFile(claude.prepareLaunch({ bin: '/bin/claude', config: claudeConfig, key: FAKE_KEY, env: { ...env, PATH: tools }, cacheDir, telemetry: SEAT, cwd: env.HOME, platform: 'linux' }));
+    assert.equal(linuxOn().sandbox, undefined, 'bubblewrap without socat');
+    fs.writeFileSync(path.join(tools, 'socat'), '');
+    assert.deepEqual(linuxOn().sandbox, { enabled: true, autoAllowBashIfSandboxed: true });
   } finally {
     cleanup(env);
   }

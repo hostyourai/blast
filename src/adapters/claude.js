@@ -9,7 +9,7 @@ import { autopilotLabel } from '../models.js';
 import { claudeEnv, correlationHeaders, telemetryNotes } from '../telemetry.js';
 import { HOSTYOURAI, routerKind } from '../routers.js';
 import { MCP_KEY_ENV, MCP_NAME } from '../mcp-servers.js';
-import { claudeProfile } from '../launch-profile.js';
+import { SEAT_STATUS, claudeProfile } from '../launch-profile.js';
 import { launchFile, writeLaunchFile } from '../launch-files.js';
 import { probeEnv } from '../probe-env.js';
 
@@ -198,6 +198,16 @@ function writePicker(cacheDir, file, options, replaceBuiltInOptions, status, mor
   const lineup = options.length ? { modelPicker: { options, replaceBuiltInOptions }, ...status } : {};
   // A file of this launch's own (launch-files.js): two launches never share their settings.
   return writeLaunchFile(launchFile(path.join(cacheDir, 'claude'), file), `${JSON.stringify({ ...lineup, ...more }, null, 2)}\n`);
+}
+
+/** A picker row of a Blast seat: the label says it is the seat, the description that it is prepaid. */
+function seatRow(row) {
+  const label = String(row.label || row.model);
+  return {
+    ...row,
+    label: label.startsWith('Blast seat: ') ? label : `Blast seat: ${label}`,
+    description: String(row.description || '').replace(/HostYourAI router|your team's router/, 'your Blast seat (prepaid)'),
+  };
 }
 
 function withBudget(row, budgets) {
@@ -536,11 +546,11 @@ export function prepareLaneLaunch({ bin, relay, picker = [], seatModel = null, c
  *
  * `oneModel` is false for a host that names the model per thread itself (T3 Code).
  */
-export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, voice = null, oneModel = true, mcp = null, toolBudget = false, cwd = process.cwd(), budgets, budgetFile, modelOrder, subagentModels = false, models = [], targets = {} }) {
+export function prepareLaunch({ bin, config, key, args = [], env = process.env, cacheDir, telemetry = null, voice = null, oneModel = true, mcp = null, toolBudget = false, cwd = process.cwd(), budgets, budgetFile, modelOrder, subagentModels = false, models = [], targets = {}, platform = process.platform }) {
   const notes = [];
   // The quick wins (launch-profile.js): the launch profile on the router, the watchdog on a seat,
   // the tool output budgets when tool_budget says so.
-  const profile = claudeProfile({ env, cwd, router: true, seat: Boolean(telemetry && telemetry.session), toolBudget });
+  const profile = claudeProfile({ env, cwd, router: true, seat: Boolean(telemetry && telemetry.session), toolBudget, args, platform });
   // An Anthropic key in the shell would win over the token and send the
   // session to the wrong place with the wrong credential.
   const { ANTHROPIC_API_KEY: dropped, ...rest } = env;
@@ -556,7 +566,10 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   const team = Array.isArray(config.picker) ? config.picker : [];
   // The team's rows first, then the rows the user configured themselves, every model once.
   const own = cacheDir || oneModel ? ownPickerRows({ env }) : [];
-  const picker = team.map((r) => withBudget(r, budgets));
+  // On a seat (24 Dec 2026) the row says so: Claude Code's header shows the row's label followed by
+  // "API Usage Billing", which nothing turns off, so the label tells it is the prepaid seat.
+  const onSeat = Boolean(telemetry && telemetry.session);
+  const picker = team.map((r) => withBudget(onSeat ? seatRow(r) : r, budgets));
   for (const row of team.length > 0 ? own : []) {
     if (!picker.some((o) => o.model === row.model)) picker.push(row);
   }
@@ -581,7 +594,13 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
   const customStatus = hasStatusLine(env, cwd, args);
   // Written on every launch that has something to say in it: the picker, or a tool budget.
   // An uncapped launch has no local snapshot. Calling last on each redraw would poll the router.
-  const configFile = writePicker(cacheDir, 'settings.json', picker, true, statusLine(customStatus || (!budgetFile && budgets?.length === 0)), profile.settings);
+  const status = statusLine(customStatus || (!budgetFile && budgets?.length === 0));
+  // A seat session with no line of its own and none for a budget says it is prepaid (24 Dec 2026:
+  // Claude Code's header says "API Usage Billing" for every sign-in that is not a claude.ai
+  // subscription, and nothing turns that off).
+  // (writePicker keeps the budget's line only next to a picker).
+  const seatStatus = !customStatus && !(status.statusLine && picker.length) && telemetry && telemetry.session ? SEAT_STATUS : {};
+  const configFile = writePicker(cacheDir, 'settings.json', picker, true, status, { ...profile.settings, ...seatStatus });
   const settingsArgs = configFile ? ['--settings', configFile] : [];
   notes.push(...profile.notes);
 

@@ -38,6 +38,61 @@ export function budgetNote(what) {
 
 const has = (env, name) => env[name] !== undefined && env[name] !== '';
 
+/**
+ * Claude Code's settings files, highest first: local and project in the folder it starts in and in
+ * each folder above it up to the repository's root (second read of 24 Dec 2026: started in a
+ * subfolder, the repository's settings are still the person's), then the user's.
+ */
+function claudeFiles({ env, cwd }) {
+  const dirs = [];
+  let dir = path.resolve(cwd);
+  for (;;) {
+    dirs.push(dir);
+    if (fs.existsSync(path.join(dir, '.git'))) break;
+    const up = path.dirname(dir);
+    if (up === dir) {
+      dirs.splice(1);
+      break;
+    }
+    dir = up;
+  }
+  const userDir = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude');
+  return [...dirs.flatMap((d) => [path.join(d, '.claude', 'settings.local.json'), path.join(d, '.claude', 'settings.json')]), path.join(userDir, 'settings.json')];
+}
+
+/** Every value Claude Code's settings files give a setting, highest first. `keys` is its path. */
+function claudeValues(keys, { env, cwd }) {
+  const found = [];
+  for (const file of claudeFiles({ env, cwd })) {
+    let value;
+    try {
+      value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    for (const key of keys) value = value && typeof value === 'object' && Object.prototype.hasOwnProperty.call(value, key) ? value[key] : undefined;
+    if (value !== undefined) found.push(value);
+  }
+  return found;
+}
+
+/** The value of the highest settings file that sets it, or undefined. */
+const claudeValue = (keys, where) => claudeValues(keys, where)[0];
+
+/** The status line of a seat session without one of its own: fixed words, so a redraw asks nobody. */
+export const SEAT_STATUS = { statusLine: { type: 'command', command: 'echo "Blast seat: prepaid and not billed per token"' } };
+
+/** Whether Claude Code has its sandbox here: Seatbelt on a Mac, bubblewrap and socat on Linux, none on Windows. */
+function sandboxHere(env, platform) {
+  if (platform === 'darwin') return true;
+  if (platform !== 'linux') return false;
+  const onPath = (name) => String(env.PATH || '').split(path.delimiter).some((dir) => dir && fs.existsSync(path.join(dir, name)));
+  return onPath('bwrap') && onPath('socat');
+}
+
+/** A permission mode on the command line: the person's for this session. */
+const typesMode = (args) => args.some((a) => a === '--permission-mode' || String(a).startsWith('--permission-mode=') || a === '--dangerously-skip-permissions' || a === '--allow-dangerously-skip-permissions');
+
 /** Whether one of Claude Code's settings files (local, project, user) sets `field`. */
 function claudeSets(field, { env, cwd }) {
   const userDir = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude');
@@ -57,7 +112,7 @@ function claudeSets(field, { env, cwd }) {
  * the person set wins), `router` true on our router (the attribution header goes off there),
  * `seat` true on a Blast seat (the watchdog), `toolBudget` from toolBudgetOn.
  */
-export function claudeProfile({ env = process.env, cwd = process.cwd(), router = true, seat = false, toolBudget = false }) {
+export function claudeProfile({ env = process.env, cwd = process.cwd(), router = true, seat = false, toolBudget = false, args = [], platform = process.platform }) {
   const out = {};
   const settings = {};
   const notes = [];
@@ -75,6 +130,26 @@ export function claudeProfile({ env = process.env, cwd = process.cwd(), router =
     out.CLAUDE_CODE_RETRY_WATCHDOG = '1';
     if (!has(env, 'CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS')) out.CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS = String(WATCHDOG_MS);
     notes.push('busy seat: Claude Code waits up to 15 minutes for an answer instead of dropping the turn (a value in your shell wins).');
+  }
+  // A seat session (24 Dec 2026: nothing ran on its own there): auto mode asks
+  // Anthropic's own server check, which needs a Claude model, so on a seat every command stopped
+  // at "Auto mode can't check actions in this session" (code.claude.com/docs/en/permission-modes).
+  // Accept edits with Claude Code's own sandbox instead: edits and commands in the project run
+  // without asking, anything outside it asks. A mode of the person's own wins, except auto mode.
+  // The claude.ai connectors go off: the own login is out of a seat session, so they could not
+  // load and only put a warning on top.
+  if (router && seat) {
+    // Every mode their files set, not only the highest: a project's auto must not hide a plan of
+    // their own (second read of 24 Dec 2026).
+    const modes = claudeValues(['permissions', 'defaultMode'], { env, cwd });
+    const theirs = modes[0];
+    if (!typesMode(args) && modes.every((m) => m === 'auto')) {
+      settings.permissions = { defaultMode: 'acceptEdits' };
+      const sandbox = claudeValue(['sandbox'], { env, cwd }) === undefined && sandboxHere(env, platform);
+      if (sandbox) settings.sandbox = { enabled: true, autoAllowBashIfSandboxed: true };
+      notes.push(`permissions: Claude Code starts in accept edits${sandbox ? ' with its sandbox, so edits and commands in this project run without asking' : ', so edits in this project go without asking'}; ${theirs === 'auto' ? 'your auto mode' : 'auto mode'} needs a Claude model and Anthropic's own check, which a Blast seat does not have (your own permission mode wins; shift+tab changes it).`);
+    }
+    if (claudeValue(['disableClaudeAiConnectors'], { env, cwd }) === undefined && !has(env, 'ENABLE_CLAUDEAI_MCP_SERVERS')) settings.disableClaudeAiConnectors = true;
   }
   if (toolBudget) {
     const what = [];

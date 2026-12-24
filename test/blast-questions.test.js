@@ -50,14 +50,14 @@ test('blast login on a new machine asks once: the installed agents only, and the
   try {
     onPath(env, 'claude', 'codex', 'pi');
     const out = tty();
-    const { asked, choose } = answers('2');
+    const { asked, choose } = answers('3');
     assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, ...browser }), 0);
     assert.equal(asked.length, 1, 'one question: the agent');
     const text = out.text();
     assert.match(text, /^Which agent should blast start\?$/m);
-    assert.match(text, /^\* 1\. Claude Code$/m, 'Claude Code first, the default on Enter');
-    assert.match(text, /^ {2}2\. Codex CLI$/m);
-    assert.match(text, /^ {2}3\. Pi$/m);
+    assert.match(text, /^\* 1\. Pi$/m, 'Pi first, the default on Enter (24 Dec 2026)');
+    assert.match(text, /^ {2}2\. Claude Code$/m);
+    assert.match(text, /^ {2}3\. Codex CLI$/m);
     assert.ok(!/OpenCode|Hermes|T3 Code/.test(text), 'agents that are not installed are not offered');
     assert.equal(explicitAgent(env), 'codex', 'kept in the agent setting');
     assert.match(text, /^Your Blast seat runs DeepSeek Flash\.$/m, 'no model question on a seat');
@@ -361,7 +361,7 @@ test('blast config shows the agent blast starts, refuses an unknown one with the
     await main(['config', 'get', 'agent'], { program: 'blast', env, out: shown, err: sink() });
     assert.equal(shown.text(), 'claude\n', 'what bare blast starts, not hyai\'s default');
     const refused = await main(['config', 'set', 'agent', 'vim'], { program: 'blast', env, out: sink(), err: sink() }).catch((e) => e);
-    assert.match(refused.message, /^Unknown agent "vim"\. Agents: claude, codex, opencode, pi, hermes, t3, /);
+    assert.match(refused.message, /^Unknown agent "vim"\. Agents: pi, claude, codex, opencode, hermes, t3, /);
     assert.ok(!fs.existsSync(configFile(env)) || readFile(env).agent === undefined, 'nothing stored');
     const set = sink();
     await main(['config', 'set', 'agent', 'codex'], { program: 'blast', env, out: set, err: sink() });

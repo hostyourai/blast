@@ -13,6 +13,30 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-24
+
+### Changed
+- Bare `blast` starts Pi first when it is installed, then Claude Code, Codex,
+  OpenCode, Hermes and T3 Code. Pi runs your seat's model as it is, with no
+  vendor check or billing label on top. Your own choice still wins:
+  `blast config set agent claude`.
+- Claude Code on a Blast seat works without asking for every step. Auto mode
+  needs a Claude model and Anthropic's own check, which a seat does not have,
+  so every command stopped at "Auto mode can't check actions in this session".
+  A seat session now starts in accept edits with Claude Code's own sandbox:
+  edits and commands in your project run without asking, anything outside it
+  asks. A permission mode of your own wins (shift+tab changes it), except auto
+  mode, which cannot work on a seat. On Windows, and on Linux without
+  bubblewrap, there is no sandbox: edits go without asking and commands ask.
+- Claude Code on a Blast seat says it is your seat: the model reads "Blast
+  seat: <model>" and the picker row "your Blast seat (prepaid)". Claude Code
+  still writes "API Usage Billing" next to it for every sign-in that is not a
+  claude.ai subscription; nothing turns that off, and a seat is not billed per
+  token.
+- The claude.ai connectors are off in a Blast seat session. Your own Claude
+  login stays out of a seat session, so they could not load and only put a
+  warning on top. A `disableClaudeAiConnectors` of your own wins.
+
 ## [0.38.0] - 2026-12-23
 
 ### Added

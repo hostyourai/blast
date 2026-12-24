@@ -89,15 +89,21 @@ test('the agent: the one you chose, else the first installed in the Blast order;
   try {
     assert.equal(explicitAgent(env), null, 'opencode is the default, not a choice');
     assert.equal(pickAgent(env), null, 'nothing installed');
-    onPath(env, 'pi', 'opencode');
-    assert.equal(pickAgent(env), 'opencode', 'opencode comes before pi');
-    onPath(env, 'pi', 'opencode', 'codex');
+    onPath(env, 'opencode');
+    assert.equal(pickAgent(env), 'opencode');
+    onPath(env, 'opencode', 'codex');
     assert.equal(pickAgent(env), 'codex');
-    onPath(env, 'pi', 'opencode', 'codex', 'claude');
+    onPath(env, 'opencode', 'codex', 'claude');
     assert.equal(pickAgent(env), 'claude');
-    setSetting('agent', 'pi', env);
-    assert.equal(explicitAgent(env), 'pi');
-    assert.equal(pickAgent(env), 'pi', 'a choice wins, installed or not');
+    // 24 Dec 2026: bare blast opens Pi first, an open harness that runs any model as it
+    // is, with no vendor check or billing label on top of a seat.
+    onPath(env, 'pi', 'opencode', 'codex', 'claude');
+    assert.equal(pickAgent(env), 'pi', 'Pi comes first');
+    setSetting('agent', 'claude', env);
+    assert.equal(explicitAgent(env), 'claude');
+    assert.equal(pickAgent(env), 'claude', 'a choice wins');
+    setSetting('agent', 'hermes', env);
+    assert.equal(pickAgent(env), 'hermes', 'a choice wins, installed or not');
     // HYAI_AGENT_BIN points at a binary for the agent in the settings: no picking around it.
     const pointed = tempEnv({ HYAI_AGENT_BIN: '/somewhere/opencode' });
     try {

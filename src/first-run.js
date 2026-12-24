@@ -19,10 +19,12 @@ import { isLoopback } from './routers.js';
 // hyai keeps its behaviour: none of this runs under that name.
 
 /**
- * The order bare blast looks for an installed agent in. agy is not in it: it cannot carry a
- * Blast seat yet (adapters/agy.js), so it starts only when named, and on a seat only on purpose.
+ * The order bare blast looks for an installed agent in. Pi first (24 Dec 2026): an open
+ * harness that runs the seat's model as it is, where Claude Code puts its own billing label and a
+ * permission check that needs a Claude model on top. agy is not in it: it cannot carry a Blast seat
+ * yet (adapters/agy.js), so it starts only when named, and on a seat only on purpose.
  */
-export const BLAST_ORDER = ['claude', 'codex', 'opencode', 'pi', 'hermes', 't3'];
+export const BLAST_ORDER = ['pi', 'claude', 'codex', 'opencode', 'hermes', 't3'];
 
 /** The line when no agent is installed: hyai's own installer brings OpenCode, no npm needed. */
 export const NO_AGENT = 'No coding agent found on this machine. Install one, for example OpenCode: curl -fsSL https://hostyourai.com/cli/install.sh | sh, then run blast again.';
