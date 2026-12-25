@@ -145,9 +145,14 @@ Your seat lives on your Blast page, https://hostyourai.com/app/blast:
 Fast lane by default, slow lane only when it's busy. Blast Pro always gets the
 fast lane.
 
-There is no token count and no weekly limit. Requests only wait when the box
-your plan runs on is full: then the week's heaviest users wait first, then the
-rest of Blast. Blast Pro never waits.
+There is no token count and no weekly limit. A seat has one limit: the number
+of requests it sends a minute (blast shows you the number when a session
+starts and in `blast whoami`). When a minute is full, the next request goes on
+when the minute has room: your agent waits and tries again by itself, and
+blast says so once in the session. Nothing else is counted. Apart from that,
+requests only wait when the box your plan runs on is full: then the week's
+heaviest users wait first, then the rest of Blast. Blast Pro never waits in
+line.
 
 ### "Busy right now, you are in line."
 
@@ -184,6 +189,40 @@ first is idle: close its sessions, or leave it for five minutes. With two
 machines in use at once, blast warns you first, and a day later the second
 machine is refused while the first goes on. Two people, or two machines at the
 same time, need two seats.
+
+### Use your seat in another app
+
+Your seat runs through blast. blast starts your agent, names its session on
+every request and waits in line for you when the box is busy; that is what
+puts a request on your seat. So how you use the seat depends on the app:
+
+- **An agent blast starts** (Claude Code, Codex, OpenCode, Pi, Hermes and the
+  others under "Another agent"): `blast run <agent>`. One turn without a
+  terminal works the same way: `blast run claude -p "fix the failing test"`,
+  `blast run codex exec "fix the failing test"` or `blast code run "explain
+  this repo"`.
+- **T3 Code**, which starts the agent for you: `blast run t3`. The HostYourAI
+  Blast provider it adds to the app runs OpenCode on your seat. For Claude
+  Code or Codex on your seat in T3 Code, answer no when `blast run t3` asks to
+  add the provider (or run `blast run t3 serve`) and use the environment blast
+  opens. "T3 Code" below has the details.
+- **Any other app that takes an address and a key** (a chat app, a bot, a
+  script of your own): give it `https://hostyourai.com/api/v1` (an Anthropic
+  compatible app: `https://hostyourai.com/api`) and a key from
+  https://hostyourai.com/app/api-keys. That works in every such app and on
+  every model of the router. It is paid per token from your credits, not by
+  your seat: the app names no session. Without credits the answer is
+  "Insufficient credits".
+
+A seat key (Advanced on your Blast page) is a key for one seat. Sign blast in
+with it, `blast login --key`. Pasted into another app it is refused with
+`blast_session_required`, for the same reason.
+
+**On a server.** Install blast there and sign in: `blast login` prints an
+address to open on another device, and `blast login --key` or `HYAI_API_KEY`
+take a key. Then start your agent with `blast run <agent>`, as on your own
+machine. A seat runs on one machine at a time, so a server that works while
+you do needs a seat of its own: Add seats on your Blast page.
 
 ### Cancelling
 
@@ -379,7 +418,7 @@ Confirm the team with `hyai whoami`, then start with `hyai code` or `hyai run`.
 ## How a seat session works
 
 A Blast seat belongs to your HostYourAI account and covers coding sessions on
-the seat's model. Your ordinary HostYourAI key runs it: there is no separate
+the seat's model. Your ordinary HostYourAI key runs it: you need no separate
 seat key. Seats and their prices are on https://hostyourai.com/blast.
 
 With a seat, a session you start with `blast` or `blast run <agent>`:
@@ -655,8 +694,13 @@ is missing. Claude Code is Anthropic's own software and Codex is OpenAI's; you
 install them and accept their terms yourself. `blast config set agent codex`
 makes another agent the default for `blast` and `blast code`.
 
-Nothing is written to `~/.claude` or `~/.codex`. For Codex the provider is
-passed on the command line and the key through the environment. For Claude
+Nothing of blast's is written to `~/.claude` or `~/.codex`. For Codex the
+provider is passed on the command line and the key through the environment.
+One thing is put back there: when you choose a model with `/model` in a
+session, Codex saves it as the default in your own `~/.codex/config.toml`,
+and plain `codex` would then start on a model your own login does not have.
+When the session ends blast returns that line, and the effort saved with it,
+to what they were and tells you. Everything else in the file stays as it is. For Claude
 Code the router address, the key, the model and the real context window of
 that model go through the environment, and an `ANTHROPIC_API_KEY` in your shell
 is left out of the session so the router key is used.

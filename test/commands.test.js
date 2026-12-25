@@ -1006,3 +1006,48 @@ test('blast run claude with a seat and an own Claude login: the own login and th
     await router.close();
   }
 });
+
+// 25 Dec 2026, the harness walk: what a first-time user gets back from a mistyped `run`.
+test('run --help says what run takes; --help is not an agent\'s name', async () => {
+  const env = tempEnv();
+  try {
+    for (const flag of ['--help', '-h']) {
+      const out = sink();
+      assert.equal(await run([flag], { env, out, err: sink(), spawnImpl: () => assert.fail('nothing starts') }), 0);
+      assert.match(out.text(), /^Usage: hyai run <agent> \[args\.\.\.\]\. Available: opencode, codex, .*claude.*\.\n$/);
+      assert.doesNotMatch(out.text(), /Unknown agent/);
+    }
+  } finally {
+    cleanup(env);
+  }
+});
+
+test('a name typed after run that is no agent gets the usage, not advice about the agent setting', async () => {
+  const env = tempEnv();
+  try {
+    await assert.rejects(run(['nope'], { env, err: sink(), spawnImpl: () => assert.fail('nothing starts') }), (e) => {
+      assert.match(e.message, /^Unknown agent "nope"\. Usage: hyai run <agent> \[args\.\.\.\]\. Available: opencode, codex, /);
+      assert.doesNotMatch(e.message, /config set agent/, 'the setting is not what was typed wrong');
+      assert.equal(e.exitCode, 2);
+      return true;
+    });
+    // A name with terminal control characters is shown without them.
+    await assert.rejects(run(['no\u001b[31mpe'], { env, err: sink() }), (e) => !e.message.includes('\u001b'));
+  } finally {
+    cleanup(env);
+  }
+});
+
+test('blast doctor on a machine without any agent says what bare blast says, not one agent\'s own install step', async () => {
+  const router = await mockRouter();
+  const env = tempEnv({ HYAI_BASE_URL: router.baseUrl, HYAI_API_KEY: FAKE_KEY });
+  try {
+    const out = sink();
+    assert.equal(await doctor([], { env, out, program: 'blast' }), 1);
+    assert.match(out.text(), /FAIL {2}No coding agent found on this machine\. Install one, for example OpenCode: curl -fsSL https:\/\/hostyourai\.com\/cli\/install\.sh \| sh, then run blast again\./);
+    assert.doesNotMatch(out.text(), /Claude Code is not installed/, 'nobody asked for Claude Code, and its step needs npm');
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
+});

@@ -13,6 +13,34 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.39.2] - 2026-12-25
+
+### Added
+- Your seat's one limit, requests a minute, in plain words. The start of a
+  session and `blast doctor` say "Your seat sends up to N requests a minute.",
+  and `blast whoami` shows "up to N requests a minute" on the seat's row. When
+  a request meets a full minute, blast says once in the session "Your seat
+  sends N requests a minute. The next one goes on when the minute has room.";
+  your agent waits and tries again by itself. The number is the router's own,
+  and nothing else is counted.
+
+### Fixed
+- Codex: your own Codex keeps its own default model. When you chose a model
+  with `/model` in a session started by blast, Codex saved it as the default
+  in your own `~/.codex/config.toml`, and plain `codex` then started on a model
+  your own login does not have. When the session ends blast now puts the model
+  and the effort saved with it back to what they were, and says so. Everything
+  else in the file stays as it is. If an earlier session already left such a
+  model there, the next start says how to get plain `codex` going again.
+- `blast run --help` and `blast run -h` show what `run` takes instead of
+  "Unknown agent".
+- A name after `blast run` that is no agent gets the usage; it no longer
+  advises changing the agent setting.
+- `blast doctor` on a machine without any coding agent says how to install
+  one (OpenCode, no npm needed) instead of failing on Claude Code.
+- `blast run conductor` on a Mac without the app no longer says "Conductor
+  requires macOS".
+
 ## [0.39.1] - 2026-12-24
 
 ### Fixed

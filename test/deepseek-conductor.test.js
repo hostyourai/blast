@@ -323,3 +323,12 @@ test('dsh, its version check and plugin scripts get no outer credentials or tele
     assert.equal(await main(['run', 'deepseek', ...args], io), 7);
   }
 });
+
+// 25 Dec 2026, the harness walk: on a Mac without the app the hint said "Conductor requires
+// macOS". One line that is true on a Mac and elsewhere.
+test('the Conductor install hint does not tell a Mac it needs macOS', () => {
+  const hint = getAdapter('conductor').installHint;
+  assert.doesNotMatch(hint, /requires macOS/);
+  assert.match(hint, /Conductor\.app is not in \/Applications or ~\/Applications/);
+  assert.match(hint, /macOS app/);
+});

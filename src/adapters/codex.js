@@ -29,7 +29,9 @@ import { UserError } from '../errors.js';
 //   - `model_catalog_json` names a file that replaces the bundled model list,
 //     which is what the /model picker shows
 //
-// Nothing is written to ~/.codex. The key travels in the child's environment.
+// Nothing of ours is written to ~/.codex. The key travels in the child's environment. The one
+// write there is ownModelKeeper: the default model Codex's own /model saved during the session
+// goes back to what the person had, so plain `codex` starts as before.
 
 export const PROVIDER_ID = 'hostyourai';
 export const KEY_ENV = 'HYAI_API_KEY';
@@ -354,6 +356,104 @@ export function hasOwnLogin({ env = process.env } = {}) {
   return fs.existsSync(path.join(dir, 'auth.json'));
 }
 
+// The person's own default model and effort: the `model` and `model_reasoning_effort` lines of
+// config.toml above its first table. A line of the same name inside a table is another setting.
+const OWN_MODEL_LINE = /^[ \t]*model[ \t]*=[ \t]*(?:"([^"\n]*)"|'([^'\n]*)')[^\n]*(?:\r?\n|$)/m;
+const OWN_EFFORT_LINE = /^[ \t]*model_reasoning_effort[ \t]*=[^\n]*(?:\r?\n|$)/m;
+const OWN_PROVIDER_LINE = /^[ \t]*model_provider[ \t]*=/m;
+
+function ownSettingsFile(env) {
+  return path.join(env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex'), 'config.toml');
+}
+
+/** The person's own default as the file has it now; a missing file is an empty one. Null: unreadable. */
+function ownDefault(env) {
+  let text = '';
+  try {
+    text = fs.readFileSync(ownSettingsFile(env), 'utf8');
+  } catch (e) {
+    if (e.code !== 'ENOENT') return null;
+  }
+  const top = text.split(/^[ \t]*\[/m)[0];
+  const model = OWN_MODEL_LINE.exec(top);
+  const effort = OWN_EFFORT_LINE.exec(top);
+  return {
+    text,
+    top,
+    model: model ? model[0] : null,
+    value: model ? (model[1] ?? model[2]).trim() || null : null,
+    effort: effort ? effort[0] : null,
+    provider: OWN_PROVIDER_LINE.test(top),
+  };
+}
+
+/** `top` with the line `re` finds put back to `line` as it was; null: the line was not there. */
+function putLine(top, re, line) {
+  const now = re.exec(top);
+  if (line === null) return now ? top.slice(0, now.index) + top.slice(now.index + now[0].length) : top;
+  const bare = line.replace(/\r?\n$/, '');
+  if (!now) return `${bare}\n${top}`;
+  const end = /\r?\n$/.exec(now[0]);
+  return top.slice(0, now.index) + bare + (end ? end[0] : '') + top.slice(now.index + now[0].length);
+}
+
+/** Whether `value` is a model only a session on the router has: one of this session's, never an OpenAI name. */
+function routerOnly(value, ids) {
+  return Boolean(value) && ids.has(value) && !isOpenAiModel(value);
+}
+
+/**
+ * Keeps the person's own default model. Codex saves a /model choice (Enter in its picker) as
+ * `model`, with the effort picked there, in the person's own config.toml. In a session on the
+ * router that is a router model, which plain `codex` on the own login does not have: it then
+ * fails on every request (seen on 12 Nov 2026, and asked by a customer on 24 Dec 2026: "does
+ * this break my Codex, can I go back to normal?"; walked on Codex CLI 0.180.0, 25 Dec 2026).
+ *
+ * Reads the two lines before the agent starts and returns the step for after it: when the
+ * default is then a model of this session that it was not before, the two lines go back exactly
+ * as they were, in place, and one line says so. Everything else in the file is Codex's and the
+ * person's and stays byte for byte. Nothing happens when the person runs a provider of their own
+ * there (a router model is then theirs to name), when the model is one the own login has too, or
+ * when the file cannot be read or written: the session's end never fails on it.
+ */
+export function ownModelKeeper({ env = process.env, models = [], model = null } = {}) {
+  const before = ownDefault(env);
+  const ids = new Set([model, ...(Array.isArray(models) ? models : []).map((m) => m && m.id)].filter(Boolean));
+  return (err = null) => {
+    try {
+      const now = ownDefault(env);
+      if (!before || !now || now.value === before.value || before.provider || now.provider || !routerOnly(now.value, ids)) return;
+      const top = putLine(putLine(now.top, OWN_MODEL_LINE, before.model), OWN_EFFORT_LINE, before.effort);
+      // Through a link (settings kept in dotfiles) to the file itself, which keeps its rights.
+      const real = fs.realpathSync(ownSettingsFile(env));
+      const tmp = `${real}.${process.pid}.tmp`;
+      fs.writeFileSync(tmp, top + now.text.slice(now.top.length), { flag: 'wx', mode: fs.statSync(real).mode & 0o777 });
+      try {
+        fs.renameSync(tmp, real);
+      } catch (e) {
+        fs.rmSync(tmp, { force: true });
+        throw e;
+      }
+      err?.write?.(`hyai code: Codex's /model saved ${now.value} as the default in your own Codex settings, and only a session started here has that model. It is back to ${before.value || "Codex's own default"}, so plain codex starts as before.\n`);
+    } catch { /* the file stays as Codex left it; the next start says how to change it (leftModelNote) */ }
+  };
+}
+
+/**
+ * A router model that an earlier session's /model left as the person's own default, before
+ * ownModelKeeper put it back: the line that says how to get plain `codex` going again. Only
+ * for someone who has a login of their own; without one plain `codex` is not in use.
+ */
+export function leftModelNote({ env = process.env, models = [], model = null } = {}) {
+  const own = ownDefault(env);
+  const ids = new Set([model, ...(Array.isArray(models) ? models : []).map((m) => m && m.id)].filter(Boolean));
+  if (!own || own.provider || !routerOnly(own.value, ids) || !hasOwnLogin({ env })) return null;
+  const home = env.HOME || os.homedir();
+  const file = ownSettingsFile(env);
+  const shown = home && file.startsWith(home + path.sep) ? `~${file.slice(home.length)}` : file;
+  return `Your own Codex settings name ${own.value} as the default model: /model in an earlier session here saved it. Plain codex does not have that model on your own login. Start it once with codex -m <a model of your own> and choose that in /model, or take the model line out of ${shown}.`;
+}
+
 /** The model named on the command line (-m, --model, -c model=...), or null. */
 export function modelArg(args = []) {
   let found = null;
@@ -610,9 +710,20 @@ export function prepareLaunch({ bin, config, key, args = [], env = process.env, 
     notes.push('The model list of this Codex version could not be replaced, so /model still shows its own models. Use "hyai config set model <id>" to change the model.');
   }
 
-  const cleanup = subagentModels ? codexChoices(config.models, cacheDir, overrides, targets, budgets, modelOrder) : null;
+  const left = leftModelNote({ env, models: config.models, model: startModel });
+  if (left) notes.push(left);
+  const choices = subagentModels ? codexChoices(config.models, cacheDir, overrides, targets, budgets, modelOrder) : null;
+  // After the agent: the subagent files go, and the person's own default model is as it was.
+  const keep = ownModelKeeper({ env, models: config.models, model: startModel });
+  const cleanup = (err) => {
+    try {
+      choices?.();
+    } finally {
+      keep(err);
+    }
+  };
   return {
-    ...(cleanup ? { cleanup } : {}),
+    cleanup,
     command: bin,
     args: [...overrides.flatMap((o) => ['-c', o]), ...args],
     env: { ...env, [keyEnv]: key, ...otlpEnv(telemetry, { key, agent: id }) },

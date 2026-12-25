@@ -9,7 +9,7 @@ import { routerDownMessage } from '../models.js';
 import { chooseWithSeats } from '../session.js';
 import { fetchSeats, seatNotes } from '../blast.js';
 import { getAdapter } from '../adapters/index.js';
-import { pickAgent } from '../first-run.js';
+import { NO_AGENT, pickAgent } from '../first-run.js';
 import { announcedBaseUrl, compareVersions, fetchLatest } from '../update.js';
 import { VERSION } from '../version.js';
 import { conflicts, readManaged as readManagedFile, snippetLines } from '../managed-settings.js';
@@ -117,10 +117,14 @@ export async function doctor(_args, { env = process.env, out = process.stdout, f
   // 4. Agent
   if (settings) {
     try {
-      // Under blast the agent bare blast starts (first-run.js), not hyai's default.
-      const adapter = getAdapter(program === 'blast' ? pickAgent(env) || 'claude' : settings.agent);
+      // Under blast the agent bare blast starts (first-run.js), not hyai's default. With none
+      // installed: bare blast's own line, not the install step of an agent nobody asked for.
+      const picked = program === 'blast' ? pickAgent(env) : settings.agent;
+      const adapter = getAdapter(picked || 'claude');
       const bin = adapter.findBinary(env);
-      if (!bin) {
+      if (program === 'blast' && !picked) {
+        fail(NO_AGENT);
+      } else if (!bin) {
         fail(`${adapter.displayName} is not installed`);
         out.write(`${adapter.installHint.split('\n').map((l) => `      ${l}`).join('\n')}\n`);
       } else {

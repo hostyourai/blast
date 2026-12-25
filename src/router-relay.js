@@ -179,7 +179,8 @@ function pipeUpstream(req, res, target, headers, onBusy = null, onSeat = null) {
  *   port      the port to ask for (0: any free one); when it is taken another one, `preferred: false`
  *   headers   added to every request to the router (the launch id)
  *   ownerOf   finds the uid at the other end of a connection (tests)
- *   onBusy    called when the router answers 429 in_line (busy.js), which says it once a minute
+ *   onBusy    called when the router answers 429 in_line (busy.js), with the seat's number when the
+ *             wait is for the seat's own limit; it says its line once a minute
  *   onSeat    told what the router says of the seat: the one-machine notice, a 409
  *             seat_one_machine, a 402 seat_ended (seat-signals.js)
  */

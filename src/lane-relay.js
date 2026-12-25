@@ -151,7 +151,8 @@ function writeState(file, state) {
  *   headers     added to every request to the router (the session's name)
  *   token       the value of the relay header Claude Code sends (ANTHROPIC_CUSTOM_HEADERS)
  *   stateFile   where the lane is written for the status line
- *   onBusy      called when the seat answers 429 in_line (busy.js), which says it once a minute
+ *   onBusy      called when the seat answers 429 in_line (busy.js), with the seat's number when the
+ *               wait is for the seat's own limit; it says its line once a minute
  *   onSeat      told what the router says of the seat (seat-signals.js); only for seat answers
  *   inference   the launch's lane through the Blast router (blast-router.js), or null: the seat's
  *               requests go to `seatBase`, as before. The own login never goes near it.

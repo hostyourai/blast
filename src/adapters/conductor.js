@@ -10,7 +10,8 @@ import * as codex from './codex.js';
 export const id = 'conductor';
 export const displayName = 'Conductor';
 export const platform = 'darwin';
-export const installHint = 'Conductor requires macOS. Install Conductor.app in /Applications or ~/Applications.';
+// One line for a Mac without the app and for another system: true in both places.
+export const installHint = 'Conductor.app is not in /Applications or ~/Applications. Install it there; Conductor is a macOS app.';
 
 export function findBinary(env = process.env) {
   if (process.platform !== platform) return null;

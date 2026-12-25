@@ -1,6 +1,7 @@
 import { HOSTYOURAI, routerKind } from './routers.js';
 import { cleanRouterText } from './format.js';
-import { signalOf } from './seat-signals.js';
+import { limitNumber, perMinuteText, seatRateNote, signalOf } from './seat-signals.js';
+import { atOnce, atOnceText } from './busy.js';
 import { VERSION } from './version.js';
 import { ON_SEAT, isUsableNow } from './models.js';
 import { readOmpArgs } from './omp-args.js';
@@ -65,6 +66,9 @@ export function takePayAsYouGo(args = []) {
   return { args: [...args.slice(0, at), ...args.slice(at + 1)], payAsYouGo: true };
 }
 
+/** The fields of GET /blast/me that say a seat's limits. */
+const SEAT_LIMITS = ['requests_at_once', 'requests_per_minute'];
+
 /**
  * The seats behind a key, from the body of GET /blast/me: the seats the account sits on now for
  * an ordinary key (`seats`, the router lists only those that run), the one seat for a seat key
@@ -73,8 +77,21 @@ export function takePayAsYouGo(args = []) {
 export function seatsOf(me) {
   if (!me || typeof me !== 'object') return [];
   if (me.kind === 'seat' && me.active === false) return [];
-  if (me.kind === 'seat') return [{ tier: me.tier ?? null, models: Array.isArray(me.models) ? me.models : [], allowance: me.allowance ?? null }];
-  return Array.isArray(me.seats) ? me.seats.filter((s) => s && typeof s === 'object') : [];
+  // The seat's limits, when the router says them: `requests_per_minute`, the one limit a seat has
+  // since 25 Dec 2026 (seat-signals.js), and `requests_at_once` (busy.js), null from then on. The
+  // router sends them on the seat entry or for the key; the key's number goes along on each seat
+  // that names none, where the lines about a seat read it. Without one (no limit, an older
+  // platform) the seats are as they came. Not `agents_at_once`: that counts the sessions of a tier.
+  const ofKey = SEAT_LIMITS.map((field) => [field, limitNumber(me[field])]).filter(([, n]) => n !== null);
+  const withLimits = (seat) => ofKey.reduce((s, [field, n]) => (limitNumber(s[field]) === null ? { ...s, [field]: n } : s), seat);
+  if (me.kind === 'seat') return [withLimits({ tier: me.tier ?? null, models: Array.isArray(me.models) ? me.models : [], allowance: me.allowance ?? null })];
+  return Array.isArray(me.seats) ? me.seats.filter((s) => s && typeof s === 'object').map(withLimits) : [];
+}
+
+/** The number the seats name for a limit when they all name the same one, else null: nothing is said for a mix. */
+function sameLimit(seats, field) {
+  const all = seats.map((s) => limitNumber(s && s[field]));
+  return all.length > 0 && all.every((n) => n !== null && n === all[0]) ? all[0] : null;
 }
 
 /**
@@ -487,10 +504,17 @@ export function seatNotes(seats, { timeZone, inSession = true, everything = null
   const rest = everything
     ? `This session lists ${ids.length > 1 ? 'those models' : 'that model'} only. Every model, pay as you go from your credits: ${everything}`
     : 'Any other model is pay as you go from your credits.';
-  return [`Blast: ${who}: ${what}${detail}. ${rest}`];
+  // The seat's limits, in the router's numbers; nothing without one. Requests a minute is a short
+  // line of its own (seat-signals.js); requests at once stays a sentence in the seat's line (busy.js).
+  const n = sameLimit(list, 'requests_at_once');
+  const limit = n === null ? '' : ` ${atOnceText(n)}.`;
+  const perMinute = sameLimit(list, 'requests_per_minute');
+  return [`Blast: ${who}: ${what}${detail}.${limit} ${rest}`, ...(perMinute === null ? [] : [seatRateNote(perMinute)])];
 }
 
-/** Aligned lines for `whoami`: every seat with its tier, model, state and allowance, as the router gave them. */
+const lowerFirst = (text) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/** Aligned lines for `whoami`: every seat with its tier, model, state, allowance and its limits (requests a minute, requests at once), as the router gave them. */
 export function describeSeats(seats, { timeZone } = {}) {
   const list = Array.isArray(seats) ? seats : [];
   return list.map((seat) => {
@@ -501,6 +525,8 @@ export function describeSeats(seats, { timeZone } = {}) {
       seatModelIds([seat]).join(', ') || null,
       typeof seat.status === 'string' && seat.status ? seat.status : null,
       allowance,
+      limitNumber(seat.requests_per_minute) === null ? null : lowerFirst(perMinuteText(seat.requests_per_minute)),
+      atOnce(seat.requests_at_once) === null ? null : lowerFirst(atOnceText(seat.requests_at_once)),
     ].filter(Boolean);
     return `seat    = ${parts.join(' | ')}`;
   });

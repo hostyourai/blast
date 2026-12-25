@@ -10,6 +10,7 @@ import { checkLock, copyShell, loadSettings, ORGANISATION, readFile } from '../s
 import { withBudgets } from '../budget.js';
 import { agentModels, autopilotRow, slowModelNote } from '../models.js';
 import { UserError } from '../errors.js';
+import { terminalText } from '../format.js';
 import { ENDPOINT, HOSTYOURAI, OWN, isLoopback, routerKind } from '../routers.js';
 import { accessFrom, fetchLaunchToken, fetchMe, fetchModels } from '../router.js';
 import { currentNotice, showNotice } from '../session-notice.js';
@@ -60,7 +61,16 @@ export async function code(args, io = {}) {
 export async function run(args, io = {}) {
   const [name, ...rest] = args;
   const env = io.env || process.env;
-  if (!name && !env[ORGANISATION]?.values.agent) throw new UserError(`Which agent? Usage: hyai run <agent> [args...]. Available: ${adapterNames().join(', ')}.`, 2);
+  const usage = `Usage: hyai run <agent> [args...]. Available: ${adapterNames().join(', ')}.`;
+  // Asked what run takes: the usage. --help after an agent's name is that agent's own.
+  if (name === '--help' || name === '-h') {
+    (io.out || process.stdout).write(`${usage}\n`);
+    return 0;
+  }
+  if (!name && !env[ORGANISATION]?.values.agent) throw new UserError(`Which agent? ${usage}`, 2);
+  // A name typed here that is no agent: the usage. Advice about the agent setting (getAdapter)
+  // is for a setting that names none.
+  if (name && !adapterNames().includes(name)) throw new UserError(`Unknown agent "${terminalText(name)}". ${usage}`, 2);
   if (name) checkLock(env, 'agent', name);
   return launchAgent(name, rest, io);
 }
@@ -384,7 +394,8 @@ async function startAgent(name, givenArgs, {
     return await runSession(spawnImpl, launch, { agent: adapter.id, adapter, args, env, err, cwd, sessionId: session.id, signals: telemetry.session ? signals : null });
   } finally {
     // A file that cannot be removed never keeps the relay open or the seat taken.
-    try { cleanup?.(); } catch { /* the next launch makes its own */ }
+    // `err`: a step that changed something of the person's says so (Codex, ownModelKeeper).
+    try { cleanup?.(err); } catch { /* the next launch makes its own */ }
     try { voice?.close?.(); } catch { /* as above */ }
     if (relay) await relay.close();
     if (seatRelay) await seatRelay.close();

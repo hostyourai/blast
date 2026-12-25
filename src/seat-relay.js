@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { sendOnSeat } from './blast-router.js';
 import { ownerProblem, peerUid, routerTarget } from './router-relay.js';
-import { IN_LINE, noticeFrom } from './busy.js';
+import { IN_LINE, noticeFrom, seatLimitOf } from './busy.js';
 import { SEAT_CONFLICT, SEAT_ENDED, SEAT_ONE_MACHINE, errorCode, errorMessage, signalOf } from './seat-signals.js';
 
 // The seat relay (18 Dec 2026). On a Blast seat every model request of the agent goes through
@@ -307,7 +307,8 @@ export async function forwardOnSeat({ send, res, onBusy = null, onSeat = null, s
     const parsed = read.complete ? parse(read.body) : null;
     const code = errorCode(parsed);
     if (status === 429 && read.complete && code === IN_LINE) {
-      if (typeof onBusy === 'function') onBusy();
+      // The seat's number when the wait is for the seat's own limit, else null: the busy line (busy.js).
+      if (typeof onBusy === 'function') onBusy(seatLimitOf(parsed));
       const wait = retryAfterMs(got.headers['retry-after'], { fallbackMs: lim.lineWaitMs, capMs: lim.lineWaitCapMs, now });
       if (!gone() && now() - started + wait <= lim.lineMs) {
         await pause(wait);
@@ -376,7 +377,8 @@ export function newRelayToken() {
  *   headers     the seat's headers, set on every request (correlationMap)
  *   seatModels  the only models that go to the router
  *   hint        the end of the refusal line: how to start pay as you go on purpose
- *   onBusy      the busy line (busy.js); onSeat the seat's signals (seat-signals.js)
+ *   onBusy      the line for a request that waits (busy.js), called with the seat's number when
+ *               the wait is for the seat's own limit; onSeat the seat's signals (seat-signals.js)
  *   inference   the launch's lane through the Blast router (blast-router.js, chooseInference),
  *               or null: every request to `baseUrl`, as before
  */

@@ -1,13 +1,48 @@
-import { noticeIn, signalOf } from './seat-signals.js';
+import { limitNumber, noticeIn, requestsText, signalOf } from './seat-signals.js';
 
 // Blast is unlimited (17 Dec 2026): no weekly allowance, no slow lane, no
 // pause. When a box is full the week's heaviest seats wait in line: the router answers 429 with
 // the error code in_line and a Retry-After, and the agent waits and asks again. The person reads
 // one sentence for it: at the start of a session when GET /blast/me says in_line, and from a relay
 // (lane-relay.js, router-relay.js) when such a 429 passes, at most once a minute.
+//
+// A seat also runs a fixed number of requests at once (25 Dec 2026). One more waits the same way:
+// the same 429 with the code in_line, so a blast released before this keeps waiting, plus the
+// reason seat_limit and the number in requests_at_once. For that wait the sentence names the
+// number. It is built here from the number alone: the router's own message is never printed, and
+// the CLI holds no number of its own. The field is requests_at_once and nothing else:
+// agents_at_once, which the router also sends, counts the sessions of a tier and is never read
+// for this.
 
 export const BUSY_LINE = 'Busy right now, you are in line.';
 export const IN_LINE = 'in_line';
+export const SEAT_LIMIT = 'seat_limit';
+
+/** The most requests a seat runs at once as the router gave it: a whole number of 1 or more, else null (no limit, or not said). */
+export function atOnce(value) {
+  return limitNumber(value);
+}
+
+/** What a person reads while a request waits for the seat's own limit. */
+export function seatLimitLine(n) {
+  return `Your seat runs ${requestsText(n)} at once. The next one starts when ${n === 1 ? 'it is' : 'one of them is'} done.`;
+}
+
+/** With the seat where blast shows it: "Up to 3 requests at once". */
+export function atOnceText(n) {
+  return `Up to ${requestsText(n)} at once`;
+}
+
+/**
+ * The seat's number from an in_line answer that waits for the seat's own limit (reason
+ * seat_limit), or null: the busy case, another reason, or no usable number. Null is the busy line.
+ */
+export function seatLimitOf(body) {
+  if (!body || typeof body !== 'object') return null;
+  const error = body.error && typeof body.error === 'object' ? body.error : {};
+  if ((error.reason ?? body.reason) !== SEAT_LIMIT) return null;
+  return atOnce(error.requests_at_once ?? body.requests_at_once);
+}
 
 /** Whether an answer is the router's "wait in line": a 429 with the code in_line (Anthropic or OpenAI error shape). */
 export function isInLine(status, body) {
@@ -16,14 +51,19 @@ export function isInLine(status, body) {
   return error.code === IN_LINE || error.type === IN_LINE || body.code === IN_LINE;
 }
 
-/** A function that says the busy line through `say`, at most once per `every` ms. */
+/**
+ * A function that says why a request waits through `say`, at most once per `every` ms: the seat's
+ * own limit when it is called with the seat's number (seatLimitOf), else the busy line. One line
+ * a minute whichever it is, so a session that waits for both reads no more than before.
+ */
 export function busyNotice(say, { every = 60_000, now = Date.now } = {}) {
   let last = null;
-  return () => {
+  return (limit = null) => {
     const t = now();
     if (last !== null && t - last < every) return false;
     last = t;
-    say(BUSY_LINE);
+    const n = atOnce(limit);
+    say(n === null ? BUSY_LINE : seatLimitLine(n));
     return true;
   };
 }
@@ -32,6 +72,7 @@ const MAX_429 = 64 * 1024;
 
 /**
  * For a relay: a 429 from the router, read for in_line and still sent on exactly as it came.
+ * `onBusy` gets the seat's number when the wait is for the seat's own limit, else null.
  * Resolves to null for anything else (the relay streams it as before), and to { body, complete }
  * for a 429: `complete` when the whole answer is in `body`. Only what is read for in_line is
  * limited (64 KiB, review of 17 Dec 2026): past that, `body` is what was read so far and the
@@ -39,8 +80,9 @@ const MAX_429 = 64 * 1024;
  * that breaks off before its end rejects, so the relay can end the agent's request.
  */
 export function busyAnswer(got, onBusy, { max = MAX_429, onSeat = null } = {}) {
-  // A seat's 402 or 409 is read the same way for what it says of the seat (seat-signals.js).
-  const forSeat = (got.statusCode === 402 || got.statusCode === 409) && typeof onSeat === 'function';
+  // A seat's 402 or 409 is read the same way for what it says of the seat (seat-signals.js), and
+  // a 429 for a full minute (seat_rate): that one is no wait in line and goes on as it came.
+  const forSeat = (got.statusCode === 402 || got.statusCode === 409 || got.statusCode === 429) && typeof onSeat === 'function';
   if (!forSeat && (got.statusCode !== 429 || typeof onBusy !== 'function')) return Promise.resolve(null);
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -71,7 +113,7 @@ export function busyAnswer(got, onBusy, { max = MAX_429, onSeat = null } = {}) {
         const body = Buffer.concat(chunks);
         try {
           const parsed = JSON.parse(body.toString('utf8'));
-          if (typeof onBusy === 'function' && isInLine(got.statusCode, parsed)) onBusy();
+          if (typeof onBusy === 'function' && isInLine(got.statusCode, parsed)) onBusy(seatLimitOf(parsed));
           const signal = forSeat ? signalOf(got.statusCode, parsed) : null;
           if (signal) onSeat(signal);
         } catch { /* not JSON: not ours to read */ }
