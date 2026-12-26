@@ -15,7 +15,7 @@ import { ENDPOINT, HOSTYOURAI, OWN, isLoopback, routerKind } from '../routers.js
 import { accessFrom, fetchLaunchToken, fetchMe, fetchModels } from '../router.js';
 import { currentNotice, showNotice } from '../session-notice.js';
 import { chooseLaunch } from '../launch-mode.js';
-import { boardLevel, isSession, offBoard as keepOffBoard, onBoard, takePrivate } from '../board.js';
+import { PRIVATE, boardLevel, isSession, offBoard as keepOffBoard, onBoard, takePrivate } from '../board.js';
 import { correlationMap, newLaunchId, telemetryConfig, telemetryEndpoint } from '../telemetry.js';
 import { startSeatRelay } from '../seat-relay.js';
 import { ownLane, startLaneRelay } from '../lane-relay.js';
@@ -35,7 +35,7 @@ import { NO_AGENT, getSeatLine, offerAgent, pickAgent, signInFirst } from '../fi
 import { ENDPOINT_KEY_ENV, NO_KEY, activeEndpoint, endpointEnv, endpointKey, endpointKeyFrom, endpointModels } from '../endpoint.js';
 import { toolBudgetOn } from '../launch-profile.js';
 import { ensureLink } from '../link.js';
-import { CHANGE, SEAT_ONLY, seatFirst, seatName, takeSeatOnly, takeTeamRouter } from '../seat-first.js';
+import { CHANGE, SEAT_ONLY, TEAM_ROUTER, seatFirst, seatName, takeSeatOnly, takeTeamRouter } from '../seat-first.js';
 import { offerSeatProvider } from '../t3-seat.js';
 import { firstSignIn, freshMachine, introLine, seatLookup, startForLaunch } from '../blast-use.js';
 import { agentName as nameOfAgent } from '../blast-questions.js';
@@ -53,18 +53,32 @@ export async function code(args, io = {}) {
   return launchAgent(null, args, io);
 }
 
+// hyai's own words for one launch (26 Dec 2026). Their place is before the agent's
+// name: `hyai run --pay-as-you-go claude`. After the name they keep working, before any `--`
+// (takePayAsYouGo and the three next to it): hyai's own lines and the docs have named them there
+// since 0.29, and T3 Code's provider is written with `--seat-only` in that place. Every other
+// word after the agent's name is the agent's, as typed.
+const OWN_WORDS = new Set([PAY_AS_YOU_GO, TEAM_ROUTER, SEAT_ONLY, PRIVATE]);
+
+/** What `run` takes, and in one line where the agent's own options go. */
+export const RUN_EXAMPLE = "Everything after the agent's name goes to the agent as typed: hyai run claude --permission-mode plan";
+
 /**
  * hyai run <agent> [args...]: the same session, in the agent named on the
  * command line. The model choice, the key and the warm-only rule are the same
  * for every agent; only the adapter differs.
  */
 export async function run(args, io = {}) {
-  const [name, ...rest] = args;
+  let first = 0;
+  while (first < args.length && OWN_WORDS.has(args[first])) first += 1;
+  const own = args.slice(0, first);
+  const [name, ...typed] = args.slice(first);
+  const rest = [...own, ...typed];
   const env = io.env || process.env;
   const usage = `Usage: hyai run <agent> [args...]. Available: ${adapterNames().join(', ')}.`;
   // Asked what run takes: the usage. --help after an agent's name is that agent's own.
   if (name === '--help' || name === '-h') {
-    (io.out || process.stdout).write(`${usage}\n`);
+    (io.out || process.stdout).write(`${usage}\n${RUN_EXAMPLE}\n`);
     return 0;
   }
   if (!name && !env[ORGANISATION]?.values.agent) throw new UserError(`Which agent? ${usage}`, 2);

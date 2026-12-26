@@ -35,10 +35,13 @@ export function boardLevel(me) {
   return LEVELS.includes(level) ? level : 'off';
 }
 
+/** hyai's own word for a session that stays off the board. */
+export const PRIVATE = '--private';
+
 /** `--private` among hyai's own arguments (before any `--`), taken out of what the agent gets. */
 export function takePrivate(args = []) {
   const stop = args.indexOf('--');
-  const at = args.indexOf('--private');
+  const at = args.indexOf(PRIVATE);
   if (at < 0 || (stop >= 0 && at > stop)) return { args, private: false };
   return { args: [...args.slice(0, at), ...args.slice(at + 1)], private: true };
 }

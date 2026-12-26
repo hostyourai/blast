@@ -13,6 +13,32 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.39.3] - 2026-12-26
+
+### Added
+- `blast run --help` says where an agent's own options go: everything after
+  the agent's name goes to the agent as typed, in every agent. For example
+  `blast run claude --permission-mode plan` or
+  `blast run codex exec --sandbox read-only "explain this repo"`. `blast help`
+  has the same line under Agents, and the docs have a section "The agent's own
+  options": what blast sets first, what happens when you name a model, and
+  what a Blast seat stops.
+- blast's own words for one launch (`--pay-as-you-go`, `--team-router`,
+  `--seat-only`, `--private`) can stand before the agent's name:
+  `blast run --pay-as-you-go claude`. After the name they work as before, and
+  after `--` every word is the agent's.
+- `blast run t3` gives HostYourAI Blast in the T3 Code app the Blast icon. T3
+  Code does not show an icon on a provider like this one yet; when a version
+  comes out that does, run `blast run t3` once more. An icon you chose yourself
+  stays.
+
+### Changed
+- The line a Blast seat session prints about Claude Code's permissions names
+  how to give your own mode: `blast run claude --permission-mode <mode>`, or
+  `permissions.defaultMode` in your own Claude Code settings. Claude Code on a
+  seat starts in accept edits with its sandbox, so everything outside your
+  project asks; a mode of your own switches that off.
+
 ## [0.39.2] - 2026-12-25
 
 ### Added

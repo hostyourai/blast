@@ -147,7 +147,7 @@ export function claudeProfile({ env = process.env, cwd = process.cwd(), router =
       settings.permissions = { defaultMode: 'acceptEdits' };
       const sandbox = claudeValue(['sandbox'], { env, cwd }) === undefined && sandboxHere(env, platform);
       if (sandbox) settings.sandbox = { enabled: true, autoAllowBashIfSandboxed: true };
-      notes.push(`permissions: Claude Code starts in accept edits${sandbox ? ' with its sandbox, so edits and commands in this project run without asking' : ', so edits in this project go without asking'}; ${theirs === 'auto' ? 'your auto mode' : 'auto mode'} needs a Claude model and Anthropic's own check, which a Blast seat does not have (your own permission mode wins; shift+tab changes it).`);
+      notes.push(`permissions: Claude Code starts in accept edits${sandbox ? ' with its sandbox, so edits and commands in this project run without asking' : ', so edits in this project go without asking'}; ${theirs === 'auto' ? 'your auto mode' : 'auto mode'} needs a Claude model and Anthropic's own check, which a Blast seat does not have (your own permission mode wins: hyai run claude --permission-mode <mode>, or defaultMode in your Claude Code settings; shift+tab changes it).`);
     }
     if (claudeValue(['disableClaudeAiConnectors'], { env, cwd }) === undefined && !has(env, 'ENABLE_CLAUDEAI_MCP_SERVERS')) settings.disableClaudeAiConnectors = true;
   }

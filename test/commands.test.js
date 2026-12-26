@@ -1014,7 +1014,8 @@ test('run --help says what run takes; --help is not an agent\'s name', async () 
     for (const flag of ['--help', '-h']) {
       const out = sink();
       assert.equal(await run([flag], { env, out, err: sink(), spawnImpl: () => assert.fail('nothing starts') }), 0);
-      assert.match(out.text(), /^Usage: hyai run <agent> \[args\.\.\.\]\. Available: opencode, codex, .*claude.*\.\n$/);
+      // The usage, then the one line that says where the agent's own options go (26 Dec 2026).
+      assert.match(out.text(), /^Usage: hyai run <agent> \[args\.\.\.\]\. Available: opencode, codex, .*claude.*\.\nEverything after the agent's name goes to the agent as typed: hyai run claude --permission-mode plan\n$/);
       assert.doesNotMatch(out.text(), /Unknown agent/);
     }
   } finally {

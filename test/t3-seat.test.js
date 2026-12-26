@@ -10,7 +10,7 @@ import { login } from '../src/commands/login.js';
 import { listProfiles } from '../src/profiles.js';
 import { setSetting } from '../src/settings.js';
 import { useFile } from '../src/blast-use.js';
-import { SEAT_INSTANCE, SEAT_NAME, appRunsCommands, mergeSeatProvider } from '../src/t3-seat.js';
+import { SEAT_ICON, SEAT_INSTANCE, SEAT_NAME, appRunsCommands, mergeSeatProvider } from '../src/t3-seat.js';
 import { FAKE_KEY, cleanup, fakeBin, mockRouter, recordSpawn, sink, tempEnv } from './helpers.js';
 
 // A Blast seat as a provider in the person's own T3 Code app (22 Dec 2026). The provider
@@ -150,7 +150,7 @@ test('appRunsCommands: read from the app itself, also where the words cross two 
 test('mergeSeatProvider: one provider that runs blast, next to everything else; what the person changed on it stays', () => {
   const before = { wordWrap: true, providerInstances: { codex: { driver: 'codex' } } };
   const first = mergeSeatProvider(before, ['/b/blast']);
-  assert.deepEqual(first, { wordWrap: true, providerInstances: { codex: { driver: 'codex' }, [SEAT_INSTANCE]: { driver: 'acpRegistry', displayName: SEAT_NAME, accentColor: '#ff2e97', enabled: true, config: { source: 'local', commandPath: '/b/blast', commandArgs: ['run', 'opencode', '--seat-only', 'acp'] } } } });
+  assert.deepEqual(first, { wordWrap: true, providerInstances: { codex: { driver: 'codex' }, [SEAT_INSTANCE]: { driver: 'acpRegistry', displayName: SEAT_NAME, accentColor: '#ff2e97', enabled: true, iconUrl: SEAT_ICON, config: { source: 'local', commandPath: '/b/blast', commandArgs: ['run', 'opencode', '--seat-only', 'acp'] } } } });
   assert.deepEqual(before.providerInstances, { codex: { driver: 'codex' } }, 'the given settings are not changed');
   const theirs = structuredClone(first);
   Object.assign(theirs.providerInstances[SEAT_INSTANCE], { displayName: 'My seat', enabled: false, accentColor: '#123456', environment: [{ name: 'A', value: '1', sensitive: false }] });
@@ -160,6 +160,14 @@ test('mergeSeatProvider: one provider that runs blast, next to everything else; 
   delete theirs.providerInstances[SEAT_INSTANCE].accentColor;
   assert.equal(mergeSeatProvider(theirs, ['/b/blast']).providerInstances[SEAT_INSTANCE].accentColor, undefined, 'a colour taken off stays off');
   assert.deepEqual([again.config.commandPath, again.config.commandArgs], ['/n/node', ['/b/blast.js', 'run', 'opencode', '--seat-only', 'acp']]);
+});
+
+test('mergeSeatProvider: the Blast icon, put back when T3 Code dropped it; an icon of the person\'s own stays', () => {
+  assert.match(SEAT_ICON, /^https:\/\/hostyourai\.com\/\S+\.png$/, 'T3 takes HTTPS only, and its phone apps get a PNG');
+  const provider = (iconUrl) => ({ providerInstances: { [SEAT_INSTANCE]: { driver: 'acpRegistry', displayName: SEAT_NAME, ...(iconUrl === undefined ? {} : { iconUrl }), config: {} } } });
+  const icon = (settings) => mergeSeatProvider(settings, ['/b/blast']).providerInstances[SEAT_INSTANCE].iconUrl;
+  assert.equal(icon(provider()), SEAT_ICON);
+  assert.equal(icon(provider('https://example.com/mine.png')), 'https://example.com/mine.png');
 });
 
 test('blast run t3 on a seat, with the app: asks once, adds one provider without a key, opens the app, starts no server', () => on({}, async (m) => {

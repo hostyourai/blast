@@ -115,6 +115,10 @@ each agent yourself; when one is missing, `blast run` prints its install
 command, and on a machine with none at all `blast` offers to install
 OpenCode. "Agents in detail" below has what blast sets up in each.
 
+Everything after the agent's name goes to the agent as typed, for example
+`blast run claude --permission-mode plan`. "The agent's own options" below
+has the rest.
+
 ## Your Blast tab
 
 Your seat lives on your Blast page, https://hostyourai.com/app/blast:
@@ -716,6 +720,51 @@ choice as your default in your own `~/.claude/settings.json`, which your
 regular `claude` would then try to use. Press `s` to switch for this session
 only, or set a default with `blast config set model <id>`.
 
+### The agent's own options
+
+Everything after the agent's name goes to the agent as typed:
+
+```sh
+blast run claude --permission-mode plan
+```
+
+That holds for every agent and every shape: an option, an option with its
+value, `--name=value`, a value with spaces in quotes, a prompt, one of the
+agent's own commands, and everything after `--`.
+
+```sh
+blast run claude --allowedTools "Bash(git:*)" --add-dir ../docs
+blast run codex exec --sandbox read-only "explain this repo"
+blast run opencode run --agent plan "explain this repo"
+blast run pi --tools read,grep -p "explain this repo"
+```
+
+- What blast gives the agent itself (the router, the key, the model, its own
+  settings file) comes first and yours after it, so where the agent takes the
+  last word, yours counts.
+- The model: name one and the session runs on yours. Claude Code and OpenCode
+  get blast's model as a default and take the one you type (`--model`, `-m`);
+  for Codex blast passes the one you type as the session's model; Pi, omp,
+  Hermes and Antigravity CLI get no model from blast when you name one.
+- On a Blast seat the route stays your seat's. An option that names a model
+  outside the seat, or that sends the agent to another provider or server,
+  stops the start with one line that names it; nothing is dropped in silence
+  (see "How a seat session works").
+- Four words are blast's own, for one launch: `--pay-as-you-go`,
+  `--team-router`, `--seat-only` and `--private`. They go before the agent's
+  name (`blast run --pay-as-you-go claude`); after the name they work too,
+  as they always did. After `--` every word is the agent's.
+- Claude Code on a Blast seat starts in accept edits with its sandbox, so
+  edits and commands in your project run without asking and everything
+  outside it asks (the network, another folder). A permission mode of your
+  own switches that off: type it (`blast run claude --permission-mode <mode>`)
+  or set `permissions.defaultMode` in your own Claude Code settings. Auto
+  mode is the one exception: it needs a Claude model, which a seat is not.
+- Two agents read the words first. Hermes Agent tells a session from one of
+  its own commands, and omp on a Blast seat lets through the options blast
+  knows. A word they cannot place answers in one line and nothing starts
+  (see their sections).
+
 ### ChatGPT desktop on macOS
 
 Run `blast run chatgpt` or `hyai run chatgpt`. The first time, the app asks a few
@@ -793,9 +842,10 @@ id when it starts it. Where blast cannot know the id (Claude Code with
 `--continue`, and Codex always) the line comes without one and the agent shows
 its own list to pick from.
 
-Everything after the agent's name goes to the agent as typed, so its other
-resume options work the same way. The session comes back on the model blast
-starts on; add `--model <id>` for another one.
+Everything after the agent's name goes to the agent as typed (see "The
+agent's own options"), so its other resume options work the same way. The
+session comes back on the model blast starts on; add `--model <id>` for
+another one.
 
 ### Pi
 
@@ -1030,6 +1080,8 @@ the agent:
   sign in with `blast login`; a key that only your shell has does not work here.
 - Run `blast run t3` again after you move or reinstall blast. A new name, a
   colour or switching it off in T3 (Settings, Providers) stays.
+- It carries the Blast icon, which T3 Code shows once it supports an icon on a
+  provider that is a command. Run `blast run t3` once more after that update.
 - It needs OpenCode, and a T3 Code that can run a command as a provider (0.1.16
   or newer). Without them, or when you answer no, `blast run t3` runs a T3
   server in the terminal and shows it in the app as a separate environment (see

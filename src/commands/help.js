@@ -88,7 +88,9 @@ function blastSections() {
       ...agents.map((id) => [`blast run ${id}`, `the same in ${getAdapter(id).displayName}`]),
       // Fix my setup on the Blast page opens this one (19 Dec 2026).
       ['blast fix <agent>', "check and repair an agent's setup, with an agent's help"],
-    ] },
+    ],
+    // What a person types after the agent's name is the agent's (26 Dec 2026).
+    notes: ["The agent's own options go after it: blast run claude --permission-mode plan"] },
     { title: 'Account', rows: [
       ['blast whoami', 'your account and your Blast seats'],
       ['blast models', 'the models you can use, with prices'],

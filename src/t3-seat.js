@@ -26,9 +26,15 @@ export const SEAT_INSTANCE = 'hostyourai-blast';
 export const SEAT_NAME = 'HostYourAI Blast';
 /**
  * The Blast pink (blast-logo.js): T3 puts the name's initials on a tag in this colour, in the model
- * menu, the sidebar and the settings. T3 takes no icon for a command of the person's own.
+ * menu, the sidebar and the settings.
  */
 const SEAT_COLOR = '#ff2e97';
+/**
+ * The Blast icon. T3 Code 0.1.18 does not know this field yet for a command of the person's own: its
+ * open change https://github.com/pingdotgg/t3code/pull/60676 reads it, and until that is in the app
+ * nothing shows it. A PNG, because T3's phone apps draw the same address.
+ */
+export const SEAT_ICON = 'https://hostyourai.com/img/blast/blast-icon.png';
 
 /** What the app's own program has to contain to run a command as a provider: the driver and its setting. */
 const NEEDS = ['acpRegistry', 'commandArgs'];
@@ -72,7 +78,8 @@ const isObject = (value) => Boolean(value) && typeof value === 'object' && !Arra
 /**
  * The app's settings with the seat's provider in them and everything else as it was. `command` is
  * how blast is started on this machine (link.js, linkCommand). What the person changed on the
- * provider in T3 (its name, its colour, switched off) stays; the command follows this blast.
+ * provider in T3 (its name, its colour, an icon of their own, switched off) stays; the command
+ * follows this blast.
  */
 export function mergeSeatProvider(current, command) {
   const instances = isObject(current.providerInstances) ? current.providerInstances : {};
@@ -84,6 +91,8 @@ export function mergeSeatProvider(current, command) {
       ...instances,
       [SEAT_INSTANCE]: {
         ...existing,
+        // Also on a provider of an earlier day: a T3 that does not know the field drops it when it saves.
+        iconUrl: existing.iconUrl || SEAT_ICON,
         driver: 'acpRegistry',
         config: { ...existing.config, source: 'local', commandPath, commandArgs: [...before, 'run', 'opencode', SEAT_ONLY, 'acp'] },
       },
