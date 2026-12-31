@@ -67,3 +67,16 @@ export function readableName(id) {
   if (at < 0 || at === text.length - 1) return text;
   return text.slice(at + 1).replace(/[-_]+/g, ' ').trim() || text;
 }
+
+/**
+ * A model name Claude Code sends to Anthropic as it is: an alias (default,
+ * opus, sonnet, haiku, fable, opusplan, best, with or without [1m]) or a full
+ * Claude model id, also a cloud one such as us.anthropic.claude-*. A router
+ * model (deepseek-ai/DeepSeek-V4.1-Flash, hyai/auto) is none of these.
+ */
+export function isClaudeModel(name) {
+  const m = String(name || '').trim().toLowerCase();
+  if (!m) return false;
+  if (/^(default|best|opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/.test(m)) return true;
+  return /^((us|eu|apac|global)\.)?(anthropic\.)?claude-[a-z0-9.:\-[\]@]+$/.test(m);
+}

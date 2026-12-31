@@ -5,6 +5,7 @@ import path from 'node:path';
 import { main } from '../src/cli.js';
 import { configFile } from '../src/paths.js';
 import { ORGANISATION, explicitAgent, loadSettings, readFile, setSetting } from '../src/settings.js';
+import { askAgent } from '../src/blast-questions.js';
 import { FAKE_KEY, cleanup, mockRouter, recordSpawn, sink, tempEnv } from './helpers.js';
 
 // What blast starts (21 Dec 2026, the owner: "ask at the first sign-in which agent and which model
@@ -117,9 +118,10 @@ test('pay as you go asks the model: best available first and on Enter, then the 
     // Without a seat blast starts on pay as you go only with the stored opt-in.
     setSetting('pay_as_you_go_fallback', 'on', env);
     const out = tty();
-    const { asked, choose } = answers('2');
+    // Only Claude Code here, so the agent question comes first (OpenCode is offered next to it): Enter keeps Claude Code.
+    const { asked, choose } = answers('', '2');
     assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, ...browser }), 0);
-    assert.equal(asked.length, 1, 'one question: the model');
+    assert.equal(asked.length, 2, 'the agent, then the model');
     const text = out.text();
     assert.match(text, /^Which model should blast start on\?$/m);
     assert.match(text, /^\* 1\. Best available \(blast picks\)$/m);
@@ -128,7 +130,8 @@ test('pay as you go asks the model: best available first and on Enter, then the 
     assert.ok(!/GLM-5\.3/.test(text), 'a cold model is never offered');
     assert.ok(!/embedding|whisper|loes-large/.test(text), 'not a chat model for an agent');
     assert.match(text, /^ {2}\d\. Autopilot \(hyai\/auto\): the router picks per request$/m);
-    const offered = text.split('\n').filter((l) => /^[* ] \d\. /.test(l));
+    // The rows of the model question only: the agent question above it has rows of its own.
+    const offered = text.slice(text.indexOf('Which model should blast start on?')).split('\n').filter((l) => /^[* ] \d\. /.test(l));
     assert.ok(offered.length <= 7, 'best available, at most five models, Autopilot');
     assert.equal(loadSettings(env).model, 'deepseek-ai/DeepSeek-V4.1-Flash', 'kept in the model setting');
     assert.match(text, /^blast starts Claude Code on pay as you go at HostYourAI \(deepseek-ai\/DeepSeek-V4\.1-Flash\)\. Change: blast use$/m);
@@ -147,7 +150,8 @@ test('Enter at the model question keeps the model setting unset: best available'
     onPath(env, 'claude');
     setSetting('pay_as_you_go_fallback', 'on', env);
     const out = tty();
-    const { choose } = answers('');
+    // Enter twice: the agent (Claude Code stays), then the model.
+    const { choose } = answers('', '');
     assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, ...browser }), 0);
     assert.equal(loadSettings(env).model, null);
     assert.match(out.text(), /^blast starts Claude Code on pay as you go at HostYourAI \(best available\)\. Change: blast use$/m);
@@ -163,9 +167,9 @@ test('no seat and no opt-in: no model to ask yet, and the line says how blast wi
   try {
     onPath(env, 'claude');
     const out = tty();
-    const { asked, choose } = answers();
+    const { asked, choose } = answers('');
     assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, ...browser }), 0);
-    assert.equal(asked.length, 0);
+    assert.equal(asked.length, 1, 'the agent only (Enter keeps Claude Code): there is no model to ask yet');
     assert.match(out.text(), /^blast starts Claude Code on a Blast seat once you have one, or on pay as you go when you choose it\. Change: blast use$/m);
   } finally {
     cleanup(env);
@@ -417,5 +421,148 @@ test('under the name hyai nothing is asked and nothing is said', async () => {
   } finally {
     cleanup(env);
     await router.close();
+  }
+});
+
+// An open agent offered where there is none (31 Dec 2026). On the owner's own new
+// machine blast found only Claude Code, started it, and offered nothing else: "then I should get
+// Pi or OpenCode, right?". Claude Code and Codex are built for their vendor's models; when they
+// are all a machine has, the agent question gets one more row: OpenCode, which blast installs
+// with the installer it already uses on a machine without any agent. Enter keeps the agent that
+// is there, and nothing is installed without that row being chosen.
+
+/** The installer as it leaves a machine: OpenCode in ~/.hyai, where blast finds it. Records each run. */
+function installer({ exit = 0, brings = exit === 0 } = {}) {
+  const runs = [];
+  const agentSetup = async ({ env }) => {
+    runs.push(env.HOME);
+    const dir = path.join(env.HOME, '.hyai', 'opencode');
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (brings) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'opencode'), '#!/bin/sh\necho 1.2.3\n', { mode: 0o755 });
+    }
+    return exit;
+  };
+  return { runs, agentSetup };
+}
+
+const OPENCODE_ROW = /^ {2}(\d)\. OpenCode, an open agent for any model: blast installs it now$/m;
+
+test('only Claude Code on a new machine: the agent question offers OpenCode too, and Enter keeps Claude Code', async () => {
+  const router = await mockRouter({ device: true, blast: WITH_SEAT });
+  const env = tempEnv({ HYAI_TELEMETRY: 'off' });
+  try {
+    onPath(env, 'claude');
+    const out = tty();
+    const { asked, choose } = answers('');
+    const { runs, agentSetup } = installer();
+    assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, agentSetup, ...browser }), 0);
+    assert.equal(asked.length, 1, 'one question: the agent, now that there is a second answer');
+    const text = out.text();
+    assert.match(text, /^Which agent should blast start\?$/m);
+    assert.match(text, /^\* 1\. Claude Code$/m, 'the agent that is there stays the one on Enter');
+    assert.equal(OPENCODE_ROW.exec(text)?.[1], '2');
+    assert.equal(runs.length, 0, 'Enter installs nothing');
+    assert.equal(explicitAgent(env), null, 'Enter stores nothing');
+    assert.match(text, /^blast starts Claude Code on your Blast seat at HostYourAI \(DeepSeek Flash\)\. Change: blast use$/m);
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
+});
+
+test('choosing the OpenCode row installs it, and blast starts OpenCode from then on', async () => {
+  const router = await mockRouter({ device: true, blast: WITH_SEAT });
+  const env = tempEnv({ HYAI_TELEMETRY: 'off' });
+  try {
+    onPath(env, 'claude', 'codex');
+    const out = tty();
+    const { asked, choose } = answers('3');
+    const { runs, agentSetup } = installer();
+    assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, agentSetup, ...browser }), 0);
+    assert.equal(asked.length, 1);
+    const text = out.text();
+    assert.match(text, /^\* 1\. Claude Code$/m);
+    assert.match(text, /^ {2}2\. Codex CLI$/m);
+    assert.equal(OPENCODE_ROW.exec(text)?.[1], '3', 'after the agents that are installed');
+    assert.match(text, /^Installing OpenCode: its official release, checked against its SHA-256, in ~\/\.hyai\. Nothing runs as root\.$/m, 'what comes, from where and where it goes, before it runs');
+    assert.deepEqual(runs, [env.HOME], 'the installer ran once');
+    assert.equal(explicitAgent(env), 'opencode', 'kept in the agent setting: Claude Code comes first in the order otherwise');
+    assert.match(text, /^blast starts OpenCode on your Blast seat at HostYourAI \(DeepSeek Flash\)\. Change: blast use$/m);
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
+});
+
+test('an install that fails says so in one line, and blast goes on with the agent that is there', async () => {
+  const router = await mockRouter({ device: true, blast: WITH_SEAT });
+  const env = tempEnv({ HYAI_TELEMETRY: 'off' });
+  try {
+    onPath(env, 'claude');
+    const out = tty();
+    const { choose } = answers('2');
+    const { runs, agentSetup } = installer({ exit: 1 });
+    assert.equal(await main(['login', '--router', router.baseUrl], { program: 'blast', env, out, err: sink(), interactive: true, choose, agentSetup, ...browser }), 0, 'the sign-in itself went well');
+    assert.equal(runs.length, 1);
+    const text = out.text();
+    assert.match(text, /^OpenCode was not installed: the lines above say why\. blast starts Claude Code\.$/m);
+    assert.equal(explicitAgent(env), null, 'nothing stored for an agent that is not there');
+    assert.match(text, /^blast starts Claude Code on your Blast seat at HostYourAI \(DeepSeek Flash\)\. Change: blast use$/m);
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
+});
+
+test('blast use on a terminal offers the same row', async () => {
+  const router = await mockRouter({ blast: WITH_SEAT });
+  const env = tempEnv({ HYAI_TELEMETRY: 'off' });
+  try {
+    onPath(env, 'codex');
+    assert.equal(await main(['login', '--router', router.baseUrl, '--key'], { program: 'hyai', env, out: sink(), err: sink(), interactive: false, ask: async () => FAKE_KEY }), 0);
+    const out = tty();
+    // Where (the seat, or pay as you go next to it), then the agent.
+    const a = answers('', '2');
+    const { runs, agentSetup } = installer();
+    assert.equal(await main(['use'], { program: 'blast', env, out, err: sink(), interactive: true, ask: a.choose, agentSetup }), 0);
+    assert.match(out.text(), /^\* 1\. Codex CLI$/m);
+    assert.equal(OPENCODE_ROW.exec(out.text())?.[1], '2');
+    assert.equal(runs.length, 1);
+    assert.equal(explicitAgent(env), 'opencode');
+  } finally {
+    cleanup(env);
+    await router.close();
+  }
+});
+
+test('the OpenCode row is not offered where it does not belong', async () => {
+  const lines = [];
+  const quiet = { write: (text) => lines.push(text), ask: async () => '' };
+  const never = async () => { throw new Error('the installer must not run'); };
+  // An open agent is there already: Pi, OpenCode or Hermes.
+  for (const open of ['pi', 'opencode', 'hermes']) {
+    const env = tempEnv({ HYAI_TELEMETRY: 'off' });
+    try {
+      onPath(env, 'claude', open);
+      lines.length = 0;
+      await askAgent({ env, ...quiet, setup: never, platform: 'darwin' });
+      assert.ok(!/blast installs it now/.test(lines.join('')), `not next to ${open}`);
+    } finally {
+      cleanup(env);
+    }
+  }
+  // Windows: the installer is a shell script, so there is nothing to offer and nothing to ask.
+  const env = tempEnv({ HYAI_TELEMETRY: 'off' });
+  try {
+    onPath(env, 'claude');
+    lines.length = 0;
+    const asking = answers();
+    assert.equal(await askAgent({ env, write: quiet.write, ask: asking.choose, setup: never, platform: 'win32' }), 'claude');
+    assert.equal(asking.asked.length, 0);
+    assert.match(lines.join(''), /^blast starts Claude Code, the agent on this machine\.$/m);
+  } finally {
+    cleanup(env);
   }
 });

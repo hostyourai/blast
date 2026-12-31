@@ -79,7 +79,7 @@ export async function login(args, io = {}) {
   const code = await signIn(args, io);
   if (code === 0 && fresh) {
     const choose = io.choose || ((question) => askLine(question, { output: out }));
-    await firstSignIn({ env, program, fresh, interactive: interactive && Boolean(out.isTTY), write: (text) => out.write(text), ask: choose, fetchImpl, sleep });
+    await firstSignIn({ env, program, fresh, interactive: interactive && Boolean(out.isTTY), write: (text) => out.write(text), ask: choose, fetchImpl, sleep, agentSetup: io.agentSetup });
   }
   return code;
 }

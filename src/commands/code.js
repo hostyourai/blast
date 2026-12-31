@@ -198,7 +198,7 @@ async function startAgent(name, givenArgs, {
   if (blastStart && !reserveDesktop && freshMachine(env)) {
     signedNow = await signInFirst({ env, err, interactive, fetchImpl, openUrl, sleep, hostname });
     const plain = !name && args.length === 0 && !continueLast && !payAsYouGo && !teamRouter;
-    await firstSignIn({ env, program, fresh: signedNow, interactive: interactive && plain, write: (text) => err.write(text), ask: choose, fetchImpl, sleep: seatLookupSleep });
+    await firstSignIn({ env, program, fresh: signedNow, interactive: interactive && plain, write: (text) => err.write(text), ask: choose, fetchImpl, sleep: seatLookupSleep, agentSetup });
     agentName = name || pickAgent(env);
     if (!agentName) throw new UserError(NO_AGENT, 127);
   }

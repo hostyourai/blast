@@ -13,6 +13,24 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.39.4] - 2026-12-31
+
+### Added
+- The Claude Code status line on your own Claude login (`hyai run claude`)
+  shows how much of your Claude subscription is used: the fuller of the week
+  and session windows with its reset time, or when a Claude limit is reached
+  and which model the request ran on. It reads the router's figures once a
+  minute, also without a budget or team models, and never makes a request on a
+  redraw.
+- The agent question (the first sign-in on a machine, and `blast use`) offers
+  OpenCode on a machine that has only Claude Code and Codex: one more row,
+  "OpenCode, an open agent for any model: blast installs it now". Choosing it
+  installs OpenCode's official release, checked against its SHA-256, in
+  `~/.hyai`, and blast starts OpenCode from then on. Enter keeps the agent you
+  have and installs nothing. Not on Windows, and not when Pi, OpenCode or
+  Hermes is installed already. Before, blast offered OpenCode only on a
+  machine without any agent.
+
 ## [0.39.3] - 2026-12-26
 
 ### Added

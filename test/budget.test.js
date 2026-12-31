@@ -9,6 +9,7 @@ import { main } from '../src/cli.js';
 import { withBudgets, statusBudget } from '../src/budget.js';
 import { tempEnv, cleanup, sink, allFiles, mockRouter } from './helpers.js';
 import * as hermes from '../src/adapters/hermes.js';
+import * as claude from '../src/adapters/claude.js';
 
 const base = 'https://example.invalid/v1';
 const warm = { available: true, supports_tools: true, pricing: { input_per_million: 1 } };
@@ -499,4 +500,301 @@ test('a desktop app shows the budget of the table its agent runs on', async (t) 
     // The line shows once, at the start: an app has no status line to refresh.
     assert.equal(launch.env.HYAI_BUDGET_FILE, undefined);
   }
+});
+
+// The Claude subscription meter on the own login: a status line from the launch's
+// snapshot, refreshed once a minute, and never a request on a redraw.
+const METER_NOW = Date.UTC(2026, 11, 18, 10, 0);
+const RESET_WEEK = Date.UTC(2026, 11, 21, 9, 0);
+const RESET_TODAY = Date.UTC(2026, 11, 18, 14, 0);
+const claudeReading = {
+  week: { used_pct: 68, passed_pct: 40, resets_ms: RESET_WEEK, read_ms: METER_NOW - 600000 },
+  session: { used_pct: 12, passed_pct: 5, resets_ms: RESET_TODAY, read_ms: METER_NOW - 600000 },
+  limit: null,
+};
+const seatAccount = (extra = {}) => ({ keys: [{ access: { seat: 'open', codex_seat: 'off' } }], model_budgets: [], ...extra });
+
+function meterRun(t, initial, future = [initial], options = {}) {
+  const { env, err } = fixture(t);
+  const calls = [];
+  let answered = 0;
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    const answer = future[Math.min(answered++, future.length - 1)];
+    if (answer instanceof Error) throw answer;
+    if (answer && answer.ok === false) return answer;
+    return { ok: true, json: async () => answer };
+  };
+  const launching = withBudgets({ agent: 'claude', main: 'claude-opus-5-6', models: [], me: initial, err,
+    readAt: Date.now(), cacheDir: env.HOME, baseUrl: base, fetchImpl, ownModel: claude.isClaudeModel, ...options },
+  () => ({ env: {} }));
+  return launching.then((launch) => {
+    t.after(() => launch.cleanup?.());
+    const file = launch.env.HYAI_BUDGET_FILE;
+    const draw = (selected = 'claude-opus-5-6', at = Date.now(), zone = 'UTC') => statusBudget(file, selected, at, zone);
+    const refresh = async (selected = 'claude-opus-5-6', zone = 'UTC') => {
+      t.mock.timers.tick(30000);
+      draw(selected, Date.now(), zone);
+      t.mock.timers.tick(40000);
+      await new Promise(setImmediate);
+      return draw(selected, Date.now(), zone);
+    };
+    return { env, err, calls, launch, file, draw, refresh };
+  });
+}
+
+test('the own Claude login meters its subscription with no budgets and no team models, and a redraw never fetches', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const fuller = { ...claudeReading, session: { ...claudeReading.session, used_pct: 91 } };
+  const limit = { ...claudeReading, limit: { until_ms: RESET_WEEK, to: 'zai-org/GLM-5.3', model: null } };
+  const noNext = { ...claudeReading, limit: { until_ms: RESET_WEEK, to: null, model: null } };
+  const run = await meterRun(t, seatAccount({ claude_limits: null }), [
+    seatAccount({ claude_limits: claudeReading }), seatAccount({ claude_limits: fuller }),
+    seatAccount({ claude_limits: limit }), seatAccount({ claude_limits: noNext }),
+  ]);
+  assert.ok(run.file, 'the launch hands the status line a snapshot file');
+  assert.equal(run.calls.length, 0, 'the first snapshot comes from the launch read');
+  assert.equal(run.draw(), '', 'no reading, no line');
+  assert.equal(run.draw(), '');
+  assert.equal(run.calls.length, 0, 'a redraw makes no request');
+  assert.equal(await run.refresh(), 'Claude week 68% used, resets Mon 09:00');
+  assert.equal(run.calls.length, 1);
+  assert.equal(await run.refresh(), 'Claude session 91% used, resets 14:00');
+  assert.equal(await run.refresh(), 'Claude limit reached, now on GLM 5.3, Claude back Mon 09:00');
+  assert.equal(await run.refresh(), 'Claude limit reached, Claude back Mon 09:00');
+});
+
+test('the first Claude line comes from the launch read and its snapshot ends at its minute or first reset', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const atReset = await meterRun(t, seatAccount({ claude_limits: { week: null, session: null, limit: { until_ms: METER_NOW + 30000, to: null, model: null } } }));
+  assert.equal(atReset.draw(undefined, METER_NOW), 'Claude limit reached, Claude back 10:00');
+  assert.equal(atReset.draw(undefined, METER_NOW + 29999), 'Claude limit reached, Claude back 10:00');
+  assert.equal(atReset.draw(undefined, METER_NOW + 30000), '', 'no old limit after its reset');
+  const atMinute = await meterRun(t, seatAccount({ claude_limits: claudeReading }));
+  assert.equal(atMinute.draw(undefined, METER_NOW), 'Claude week 68% used, resets Mon 09:00');
+  assert.equal(atMinute.draw(undefined, METER_NOW + 59999), 'Claude week 68% used, resets Mon 09:00');
+  assert.equal(atMinute.draw(undefined, METER_NOW + 60000), '');
+  assert.equal(atMinute.calls.length + atReset.calls.length, 0);
+});
+
+test('a failed read clears the Claude line without an error and polling goes on', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const fuller = { ...claudeReading, session: { ...claudeReading.session, used_pct: 91 } };
+  const run = await meterRun(t, seatAccount({ claude_limits: claudeReading }),
+    [{ ok: false, status: 404 }, seatAccount({ claude_limits: fuller })]);
+  assert.equal(run.draw(), 'Claude week 68% used, resets Mon 09:00');
+  assert.equal(await run.refresh(), '', 'a failed read shows no line');
+  assert.equal(await run.refresh(), 'Claude session 91% used, resets 14:00');
+});
+
+test('a router without claude_limits keeps the old launch: no meter without budgets', async (t) => {
+  const { env, err } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  let prepared = null;
+  let fetched = 0;
+  const launch = await withBudgets({ agent: 'claude', main: 'claude-opus-5-6', models: [], me: seatAccount(), err,
+    readAt: Date.now(), cacheDir: env.HOME, baseUrl: base, ownModel: claude.isClaudeModel,
+    fetchImpl: async () => { fetched++; return { ok: true, json: async () => seatAccount() }; } },
+  (opts) => { prepared = opts; return { env: {} }; });
+  t.after(() => launch.cleanup?.());
+  assert.equal(prepared.budgetFile, undefined);
+  assert.equal(launch.env.HYAI_BUDGET_FILE, undefined);
+  t.mock.timers.tick(120000);
+  await new Promise(setImmediate);
+  assert.equal(fetched, 0);
+});
+
+test('the team models, Codex, Pi and a team launch never get the Claude meter', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  for (const [agent, ownModel] of [['claude', undefined], ['codex', () => false], ['pi', claude.isClaudeModel]]) {
+    const { env, err } = fixture(t);
+    let prepared = null;
+    const launch = await withBudgets({ agent, main: 'claude-opus-5-6', models: [], me: seatAccount({ claude_limits: claudeReading }), err,
+      readAt: Date.now(), cacheDir: env.HOME, baseUrl: base, ...(ownModel ? { ownModel } : {}) },
+    (opts) => { prepared = opts; return { env: {} }; });
+    t.after(() => launch.cleanup?.());
+    assert.equal(prepared.budgetFile, undefined, agent);
+    assert.equal(launch.env.HYAI_BUDGET_FILE, undefined, agent);
+  }
+  const { env, err } = fixture(t);
+  const account = { ...me, claude_limits: claudeReading };
+  const launch = await withBudgets({ agent: 'claude', main: 'm', models: data, me: account, err,
+    readAt: Date.now(), cacheDir: env.HOME, baseUrl: base, fetchImpl: async () => ({ ok: true, json: async () => account }) },
+  () => ({ env: {} }));
+  t.after(() => launch.cleanup?.());
+  assert.match(statusBudget(launch.env.HYAI_BUDGET_FILE, 'm', Date.now(), 'UTC'), /Model M · .*EUR 12\.40/);
+  assert.equal(statusBudget(launch.env.HYAI_BUDGET_FILE, 'claude-opus-5-6', Date.now(), 'UTC'), 'claude-opus-5-6');
+});
+
+test('next to budgets a Claude model gets the meter and a team model its budget', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const initial = seatAccount({ claude_limits: claudeReading, model_budgets: [first] });
+  const run = await meterRun(t, initial, [initial], { models: data });
+  assert.equal(run.draw('claude-opus-5-6'), 'Claude week 68% used, resets Mon 09:00');
+  assert.match(run.draw('m'), /^Model M · .*key budget/);
+  assert.equal(run.draw('other'), 'other');
+});
+
+test('a limit of one model shows on that model only, also with its long window', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const run = await meterRun(t, seatAccount({
+    claude_limits: { ...claudeReading, limit: { until_ms: RESET_WEEK, to: null, model: 'claude-opus-5-6' } },
+  }));
+  assert.equal(run.draw('claude-opus-5-6'), 'Claude limit reached, Claude back Mon 09:00');
+  assert.equal(run.draw('claude-opus-5-6[1m]'), 'Claude limit reached, Claude back Mon 09:00');
+  assert.equal(run.draw('claude-sonnet-5-6'), 'Claude week 68% used, resets Mon 09:00');
+});
+
+test('at a limit the line names the model this session really ran on', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const limits = { ...claudeReading, limit: { until_ms: RESET_WEEK, to: 'zai-org/GLM-5.3', model: null } };
+  const lineWith = async (last_model) => (await meterRun(t, seatAccount({ claude_limits: limits, last_model }))).draw('claude-sonnet-5-6');
+  assert.equal(await lineWith('deepseek-ai/DeepSeek-V4.1-Flash'), 'Claude limit reached, now on DeepSeek V4.1 Flash, Claude back Mon 09:00');
+  // The session's last answer still came from Claude, or is not known: the person's last fallback.
+  for (const last of ['claude-opus-5-6', null]) {
+    assert.equal(await lineWith(last), 'Claude limit reached, now on GLM 5.3, Claude back Mon 09:00');
+  }
+});
+
+test('the line ends at the first reset in it, also of the window it does not show', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const soon = METER_NOW + 30000;
+  for (const part of ['week', 'session']) {
+    const reading = { ...claudeReading, [part]: { ...claudeReading[part], resets_ms: soon } };
+    const run = await meterRun(t, seatAccount({ claude_limits: reading }));
+    assert.match(run.draw(undefined, soon - 1), /^Claude week 68% used/, part);
+    assert.equal(run.draw(undefined, soon), '', part);
+  }
+});
+
+test('a window or limit that is already over is left out and the rest shows', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const over = { used_pct: 99, passed_pct: 100, resets_ms: METER_NOW, read_ms: METER_NOW - 600000 };
+  const lineOf = async (limits) => (await meterRun(t, seatAccount({ claude_limits: limits }))).draw();
+  assert.equal(await lineOf({ ...claudeReading, session: over }), 'Claude week 68% used, resets Mon 09:00');
+  assert.equal(await lineOf({ ...claudeReading, week: over }), 'Claude session 12% used, resets 14:00');
+  assert.equal(await lineOf({ ...claudeReading, limit: { until_ms: METER_NOW, to: 'zai-org/GLM-5.3', model: null } }),
+    'Claude week 68% used, resets Mon 09:00');
+});
+
+test('the share is shown as the router reports it, also 0 and above 100', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  for (const used of [0, 105]) {
+    const run = await meterRun(t, seatAccount({ claude_limits: { week: { ...claudeReading.week, used_pct: used }, session: null, limit: null } }));
+    assert.equal(run.draw(), `Claude week ${used}% used, resets Mon 09:00`);
+  }
+});
+
+test('the day is the person\'s own, not the day in UTC', async (t) => {
+  // 23:30 in Amsterdam; the session resets at 00:30 there, which is the same day in UTC.
+  const now = Date.UTC(2026, 11, 18, 22, 30);
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
+  const reading = { week: null, session: { ...claudeReading.session, resets_ms: Date.UTC(2026, 11, 18, 23, 30) }, limit: null };
+  const run = await meterRun(t, seatAccount({ claude_limits: reading }));
+  assert.equal(run.draw(undefined, now, 'Europe/Amsterdam'), 'Claude session 12% used, resets Sat 00:30');
+  assert.equal(run.draw(undefined, now, 'UTC'), 'Claude session 12% used, resets 23:30');
+});
+
+test('a meter without budgets reads once a minute, rests when idle and comes back on a redraw', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const run = await meterRun(t, seatAccount({ claude_limits: null }), [
+    seatAccount({ claude_limits: null }), seatAccount({ claude_limits: claudeReading })]);
+  const pass = async (ms) => { t.mock.timers.tick(ms); await new Promise(setImmediate); };
+  await pass(30000); run.draw(); await pass(29000);
+  assert.equal(run.calls.length, 0, 'not before a minute');
+  await pass(10000);
+  assert.equal(run.calls.length, 1, 'then once');
+  run.draw(); await pass(40000);
+  assert.equal(run.calls.length, 1, 'and not again within the minute');
+  await pass(600000);
+  assert.equal(run.calls.length, 1, 'an idle session asks nothing');
+  assert.equal(run.draw(), '', 'the old snapshot is over');
+  for (let i = 0; i < 3; i++) await pass(10000);
+  assert.equal(run.calls.length, 2, 'the redraw wakes it');
+  assert.equal(run.draw(), 'Claude week 68% used, resets Mon 09:00', 'an earlier empty answer did not stop the reads');
+});
+
+test('a launch that took over a minute starts empty and reads at once', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const run = await meterRun(t, seatAccount({ claude_limits: claudeReading }), undefined, { readAt: METER_NOW - 61000 });
+  assert.equal(run.draw(), '', 'older than its minute');
+  t.mock.timers.tick(10000);
+  await new Promise(setImmediate);
+  assert.equal(run.calls.length, 1);
+  assert.equal(run.draw(), 'Claude week 68% used, resets Mon 09:00');
+});
+
+test('the meter also starts without a budget list, and its private files go with the session', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const account = { keys: [], claude_limits: claudeReading };
+  const run = await meterRun(t, account);
+  assert.equal(run.draw(), 'Claude week 68% used, resets Mon 09:00');
+  const dir = path.dirname(run.file);
+  assert.ok(fs.existsSync(dir));
+  run.launch.cleanup();
+  assert.ok(!fs.existsSync(dir));
+});
+
+test('untrusted claude_limits values are cleaned or left out', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: METER_NOW });
+  const partial = await meterRun(t, seatAccount({ claude_limits: {
+    week: { used_pct: Number.NaN, passed_pct: 0, resets_ms: RESET_WEEK, read_ms: METER_NOW },
+    session: { used_pct: 41, passed_pct: Infinity, resets_ms: RESET_TODAY, read_ms: METER_NOW },
+    limit: { until_ms: 'soon', to: 'x', model: null },
+  } }));
+  assert.equal(partial.draw(), '');
+  const sessionOnly = await meterRun(t, seatAccount({ claude_limits: {
+    week: { used_pct: Number.POSITIVE_INFINITY, passed_pct: 0, resets_ms: RESET_WEEK, read_ms: METER_NOW },
+    session: { used_pct: 41, passed_pct: 5, resets_ms: RESET_TODAY, read_ms: METER_NOW },
+    limit: { until_ms: 'soon', to: 'x', model: null },
+  } }));
+  assert.equal(sessionOnly.draw(), 'Claude session 41% used, resets 14:00');
+  const badTo = await meterRun(t, seatAccount({ claude_limits: {
+    week: claudeReading.week,
+    session: null,
+    limit: { until_ms: RESET_TODAY, to: { evil: true }, model: null },
+  } }));
+  assert.equal(badTo.draw(), 'Claude week 68% used, resets Mon 09:00', 'a malformed limit is left out');
+  const cleaned = await meterRun(t, seatAccount({ claude_limits: {
+    week: null,
+    session: null,
+    limit: { until_ms: RESET_WEEK, to: '\u001b[31mzai-org/GLM-5.3\u001b[0m\n', model: null },
+  } }));
+  assert.equal(cleaned.draw(), 'Claude limit reached, now on GLM 5.3, Claude back Mon 09:00');
+});
+
+test('the own Claude login launch writes the status line without budgets or team models', async (t) => {
+  const account = seatAccount({ claude_limits: null });
+  const io = fixture(t, account);
+  io.env.ANTHROPIC_API_KEY = 'fixture-login';
+  io.fetchImpl = async (url) => {
+    io.calls.push(url);
+    return { ok: true, json: async () => url.endsWith('/models') ? { data: [] } : account };
+  };
+  capture(io, (args, env) => {
+    assert.ok(env.HYAI_BUDGET_FILE);
+    const settings = JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8'));
+    assert.match(settings.statusLine.command, /last --line/);
+    assert.equal(settings.modelPicker, undefined);
+  });
+  await main(['run', 'claude'], io);
+});
+
+test('a configured status line on the own login stays and no meter watches', async (t) => {
+  const account = seatAccount({ claude_limits: claudeReading });
+  const io = fixture(t, account);
+  io.env.ANTHROPIC_API_KEY = 'fixture-login';
+  const dir = path.join(io.env.HOME, '.claude');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'mine' } }));
+  let watched = null;
+  capture(io, (args, env) => {
+    watched = env.HYAI_BUDGET_FILE;
+    if (args.includes('--settings')) {
+      const settings = JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8'));
+      assert.equal(settings.statusLine, undefined);
+    }
+  });
+  await main(['run', 'claude'], io);
+  assert.equal(watched, undefined);
 });

@@ -73,7 +73,8 @@ export async function last(args, { env = process.env, out = process.stdout, fetc
   if (line && activeEndpoint(env)) { out.write('\n'); return 0; }
   const input = line ? await Promise.race([statusInput(stdin), new Promise((r) => setTimeout(() => r(null), 300))]) : null;
   if (line && env.HYAI_BUDGET_FILE) {
-    out.write(`${statusBudget(env.HYAI_BUDGET_FILE, input?.selected || env.ANTHROPIC_MODEL, now())}\n`);
+    const zone = typeof env.TZ === 'string' && env.TZ.trim() ? env.TZ.trim() : undefined;
+    out.write(`${statusBudget(env.HYAI_BUDGET_FILE, input?.selected || env.ANTHROPIC_MODEL, now(), zone)}\n`);
     return 0;
   }
   const session = input?.session;

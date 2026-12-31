@@ -3,7 +3,7 @@ import { AUTOPILOT_ID, CODING_MODEL_PREFERENCE } from './preferences.js';
 import { agentModels, autopilotRow, routerOf } from './models.js';
 import { fetchModels } from './router.js';
 import { endpointKey, endpointKeyFrom, endpointModels } from './endpoint.js';
-import { BLAST_ORDER, NO_AGENT, pickAgent } from './first-run.js';
+import { BLAST_ORDER, NO_AGENT, pickAgent, runAgentSetup } from './first-run.js';
 import { loadSettings, readFile, setSetting, settingsWithSources, unsetSetting, writeFile } from './settings.js';
 import { seatModelIds, tierName } from './blast.js';
 import { seatPlace } from './seat-first.js';
@@ -87,11 +87,32 @@ async function choose({ title, rows, current, keep, write, ask }) {
 }
 
 /**
+ * The agents built for their vendor's own models. When they are all a machine has, the agent
+ * question offers an open one next to them (askAgent).
+ */
+const VENDOR_AGENTS = ['claude', 'codex'];
+
+/** The open agent blast can install itself: the one its installer brings (first-run.js). */
+const OPEN_AGENT = 'opencode';
+
+/** The row of the agent question that installs it. */
+export const OPEN_AGENT_ROW = 'OpenCode, an open agent for any model: blast installs it now';
+
+/** Said when that row is chosen, before the installer runs: what comes, from where, where it goes. */
+export const OPEN_AGENT_INSTALL = 'Installing OpenCode: its official release, checked against its SHA-256, in ~/.hyai. Nothing runs as root.';
+
+/**
  * The agent question: the installed agents only, in BLAST_ORDER, the one blast starts now marked.
  * None installed: the line that says how to get one. One: a line that names it. An agent the
  * organisation set, or HYAI_AGENT_BIN in the shell, is not asked. Returns the agent blast starts.
+ *
+ * A machine with only Claude Code and/or Codex (31 Dec 2026) gets one more row, last:
+ * OpenCode, installed by `setup` (hyai's installer, as on a machine without any agent) when that
+ * row is chosen, and kept as the agent blast starts. Enter keeps the agent that is there, so
+ * nothing is installed without the row being chosen. Not on Windows: the installer is a shell
+ * script. An install that fails says so, and blast goes on with the agent that is there.
  */
-export async function askAgent({ env, write, ask }) {
+export async function askAgent({ env, write, ask, setup = runAgentSetup, platform = process.platform }) {
   const { settings, sources } = settingsWithSources(env);
   if (String(sources.agent || '').startsWith('organisation')) {
     write(`Agent: ${agentName(settings.agent)}, set by your organisation.\n`);
@@ -104,14 +125,26 @@ export async function askAgent({ env, write, ask }) {
     write(`${NO_AGENT}\n`);
     return now;
   }
-  if (here.length === 1) {
+  const offer = platform !== 'win32' && here.every((id) => VENDOR_AGENTS.includes(id));
+  if (here.length === 1 && !offer) {
     write(now === here[0] ? `blast starts ${agentName(now)}, the agent on this machine.\n` : `blast starts ${agentName(now)}, your setting.\n`);
     return now;
   }
-  const pick = await choose({ title: 'Which agent should blast start?', rows: here.map(agentName), current: here.indexOf(now), keep: agentName(now), write, ask });
+  const rows = [...here.map(agentName), ...(offer ? [OPEN_AGENT_ROW] : [])];
+  const pick = await choose({ title: 'Which agent should blast start?', rows, current: here.indexOf(now), keep: agentName(now), write, ask });
   if (pick === null || pick === false) return now;
-  setSetting('agent', here[pick], env);
-  return here[pick];
+  if (pick < here.length) {
+    setSetting('agent', here[pick], env);
+    return here[pick];
+  }
+  write(`${OPEN_AGENT_INSTALL}\n`);
+  const code = await setup({ env, write });
+  if (code !== 0 || !getAdapter(OPEN_AGENT).findBinary(env)) {
+    write(`OpenCode was not installed: the lines above say why. blast starts ${agentName(now)}.\n`);
+    return now;
+  }
+  setSetting('agent', OPEN_AGENT, env);
+  return OPEN_AGENT;
 }
 
 /** "Your Blast Pro seat runs Kimi K3": what a seat runs, in the router's words. */

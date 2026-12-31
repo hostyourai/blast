@@ -259,3 +259,34 @@ test('codex own login lists its own OpenAI models first, then the team rows', ()
     cleanup(env);
   }
 });
+
+test('the Claude meter reaches Claude Code without team rows, a budget line alone does not', () => {
+  const env = tempEnv();
+  try {
+    const start = (more) => claude.prepareSeatLaunch({ bin: '/bin/claude', baseUrl: BASE, key: KEY, env, cwd: env.HOME,
+      cacheDir: path.join(env.HOME, 'cache'), budgetFile: path.join(env.HOME, 'budget.json'), ...more });
+    assert.ok(!start({ budgets: [{ model: 'm' }] }).args.includes('--settings'), 'a router without the field: as before');
+    const launch = start({ limits: true });
+    assert.ok(!launch.notes.some((n) => n.includes('/model shows')), 'no word about team models there are not');
+    const at = launch.args.indexOf('--settings');
+    assert.ok(at >= 0, 'the status line settings reach Claude Code');
+    const settings = JSON.parse(fs.readFileSync(launch.args[at + 1], 'utf8'));
+    assert.match(settings.statusLine.command, /last --line/);
+    assert.equal(settings.modelPicker, undefined);
+  } finally {
+    cleanup(env);
+  }
+});
+
+test('a person\'s own status line stays when no team rows are written', () => {
+  const env = tempEnv();
+  try {
+    writeJson(path.join(env.HOME, '.claude', 'settings.json'), { statusLine: { type: 'command', command: 'mine' } });
+    const launch = claude.prepareSeatLaunch({ bin: '/bin/claude', baseUrl: BASE, key: KEY, env, cwd: env.HOME,
+      cacheDir: path.join(env.HOME, 'cache'), budgetFile: path.join(env.HOME, 'budget.json'), limits: true });
+    assert.ok(!launch.args.includes('--settings'));
+    assert.equal(launch.customStatus, true);
+  } finally {
+    cleanup(env);
+  }
+});

@@ -352,7 +352,7 @@ export function summaryLine(agent, starts, model, { payg = false } = {}) {
  * or blast setup, where pay as you go next to a seat is no second way (it is a choice on purpose,
  * in blast use), the list shows only when it is asked, and the shell or IT deciding is one line.
  */
-export async function walk({ env, write, ask, fetchImpl, sleep, lookup = seatLookup({ env, fetchImpl, sleep }), first = false }) {
+export async function walk({ env, write, ask, fetchImpl, sleep, lookup = seatLookup({ env, fetchImpl, sleep }), first = false, agentSetup }) {
   const winner = whoWins(env);
   const list = await listStarts(env, { lookup });
   const choice = readUse(env);
@@ -374,7 +374,8 @@ export async function walk({ env, write, ask, fetchImpl, sleep, lookup = seatLoo
     if (first) write(`Where: set by ${winner}.\n`);
     starts = await shellStarts(env, lookup);
   }
-  const agent = await askAgent({ env, write, ask });
+  // `agentSetup`: what installs OpenCode when its row is chosen (blast-questions.js); unset, hyai's installer.
+  const agent = await askAgent({ env, write, ask, ...(agentSetup ? { setup: agentSetup } : {}) });
   const model = await askModel({ env, starts, write, ask, fetchImpl });
   write(`${summaryLine(agent, starts, model, { payg: !winner && list.starts.some((s) => s.kind === 'payg') })}\n`);
 }
@@ -385,9 +386,9 @@ export async function walk({ env, write, ask, fetchImpl, sleep, lookup = seatLoo
  * (freshMachine, read before the sign-in). Not under hyai, not without a person at a terminal, not
  * in CI, never twice (the marker in the settings file). Returns true when it asked.
  */
-export async function firstSignIn({ env, program, fresh, interactive, write, ask, fetchImpl, sleep }) {
+export async function firstSignIn({ env, program, fresh, interactive, write, ask, fetchImpl, sleep, agentSetup }) {
   if (program !== 'blast' || !fresh || introSeen(env) || !canAsk(env, interactive)) return false;
-  await walk({ env, write, ask, fetchImpl, sleep, first: true });
+  await walk({ env, write, ask, fetchImpl, sleep, first: true, agentSetup });
   markIntro(env, 'asked');
   return true;
 }
@@ -432,6 +433,7 @@ export async function use(args, {
   sleep,
   interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
   ask = (question) => askLine(question, { output: out }),
+  agentSetup,
 } = {}) {
   const [given, ...rest] = args;
   if (rest.length > 0 || (given !== undefined && !/^\d+$/.test(given))) throw new UserError('Usage: blast use [<number>]', 2);
@@ -445,7 +447,7 @@ export async function use(args, {
   const winner = whoWins(env);
   if (given === undefined) {
     if (canAsk(env, interactive)) {
-      await walk({ env, write: (text) => out.write(text), ask, fetchImpl, lookup });
+      await walk({ env, write: (text) => out.write(text), ask, fetchImpl, lookup, agentSetup });
       markIntro(env, 'asked');
       return 0;
     }

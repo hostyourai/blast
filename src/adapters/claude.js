@@ -4,7 +4,7 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { claudeChoices } from '../subagents.js';
 import { pickerBudget } from '../budget.js';
-import { readableName } from '../format.js';
+import { isClaudeModel, readableName } from '../format.js';
 import { autopilotLabel } from '../models.js';
 import { claudeEnv, correlationHeaders, telemetryNotes } from '../telemetry.js';
 import { HOSTYOURAI, routerKind } from '../routers.js';
@@ -159,18 +159,7 @@ export function buildConfig({ baseUrl, models = [], autopilot = null, kind = rou
   return { baseUrl: anthropicBase(baseUrl), model, smallModel: smallModel || model, context, picker, contexts };
 }
 
-/**
- * A model name Claude Code sends to Anthropic as it is: an alias (default,
- * opus, sonnet, haiku, fable, opusplan, best, with or without [1m]) or a full
- * Claude model id, also a cloud one such as us.anthropic.claude-*. A router
- * model (deepseek-ai/DeepSeek-V4.1-Flash, hyai/auto) is none of these.
- */
-export function isClaudeModel(name) {
-  const m = String(name || '').trim().toLowerCase();
-  if (!m) return false;
-  if (/^(default|best|opus|sonnet|haiku|fable|opusplan)(\[1m\])?$/.test(m)) return true;
-  return /^((us|eu|apac|global)\.)?(anthropic\.)?claude-[a-z0-9.:\-[\]@]+$/.test(m);
-}
+export { isClaudeModel };
 
 function hasStatusLine(env, cwd, args) {
   if (args.some((a) => a === '--settings' || a.startsWith('--settings='))) return true;
@@ -395,7 +384,7 @@ export function ownPickerRows({ env = process.env } = {}) {
  * The launch id and organisation are sealed into the token, so no other x-hyai-* header is sent.
  * Without a token (a router older than 14 Nov 2026) the key goes as before.
  */
-export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args = [], env = process.env, telemetry = null, cwd = process.cwd(), models = [], cacheDir = null, budgets, budgetFile, keepModel = false, mcp = null }) {
+export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args = [], env = process.env, telemetry = null, cwd = process.cwd(), models = [], cacheDir = null, budgets, budgetFile, limits = false, keepModel = false, mcp = null }) {
   const notes = [];
   const rest = { ...env };
   // Model variables from the shell that name a router model would send it to
@@ -434,10 +423,12 @@ export function prepareSeatLaunch({ bin, baseUrl, key, launchToken = null, args 
   // team row on the team's models, a Claude model on the own login (13 Nov 2026).
   const picker = buildConfig({ baseUrl, models: models.filter((m) => m && m.id !== 'hyai/auto'), autopilot: models.find((m) => m && m.id === 'hyai/auto') || null }).picker;
   const customStatus = hasStatusLine(env, cwd, args);
+  const status = budgetFile || budgets?.length ? statusLine(customStatus) : {};
+  // The Claude meter needs no team row next to it; the budget's line does.
   const configFile = writePicker(cacheDir, 'seat-settings.json', picker.map((r) => withBudget(r, budgets)), false,
-    budgetFile || budgets?.length ? statusLine(customStatus) : {});
+    status, limits ? status : {});
   const settingsArgs = configFile ? ['--settings', configFile] : [];
-  if (configFile) notes.push(`/model shows your Claude models and ${picker.length} of the team's; a team model runs on the team's models.`);
+  if (configFile && picker.length) notes.push(`/model shows your Claude models and ${picker.length} of the team's; a team model runs on the team's models.`);
   return {
     command: bin,
     args: [...settingsArgs, ...mcpArgs(mcp), ...modelArgs, ...args],

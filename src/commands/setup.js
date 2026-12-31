@@ -43,7 +43,7 @@ export async function setup(args, io = {}) {
   const interactive = io.interactive ?? Boolean(process.stdin.isTTY);
   if (program === 'blast' && !askedNow && canAsk(env, interactive && Boolean(out.isTTY))) {
     out.write('\n');
-    await walk({ env, write: (text) => out.write(text), ask: io.choose || ((question) => askLine(question, { output: out })), fetchImpl: io.fetchImpl, first: true });
+    await walk({ env, write: (text) => out.write(text), ask: io.choose || ((question) => askLine(question, { output: out })), fetchImpl: io.fetchImpl, first: true, agentSetup: io.agentSetup });
     markIntro(env, 'asked');
   }
   out.write('\n');

@@ -550,7 +550,12 @@ is there, and ends with one line:
 blast starts Codex CLI on your Blast Pro seat at HostYourAI (Kimi K3.1 Pro). Change: blast use
 ```
 
-The agent question lists the agents installed on this machine. On a Blast seat
+The agent question lists the agents installed on this machine. When those are
+only Claude Code and Codex, the list has one more row: "OpenCode, an open agent
+for any model: blast installs it now". Choose that row and blast installs
+OpenCode's official release, checked against its SHA-256, in `~/.hyai`, and
+starts OpenCode from then on. Enter keeps the agent you have, and nothing is
+installed. On a Blast seat
 the plan decides the model, so there is no model question; on pay as you go, a
 team router or your own endpoint the first answer is "Best available (blast
 picks)", then at most five models your key can use right now, then Autopilot
@@ -1220,7 +1225,9 @@ blast budget
 ```
 
 A model whose budget is used up says closed and until when. A dash means the limit belongs to the
-team and only its managers see the amount.
+team and only its managers see the amount. On your own Claude login (`hyai run claude`), the
+status line also shows how much of your Claude subscription is used and when a Claude limit
+resets.
 
 Subagents in Claude Code and Codex run on your main model. To let them choose one of your team's
 models, for example a cheaper one for a small job:

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { readableName, table, terminalText } from './format.js';
+import { isClaudeModel, readableName, table, terminalText } from './format.js';
 import { fetchMe } from './router.js';
 import { OWN, routerKind } from './routers.js';
 import { readSignIn } from './session.js';
@@ -100,28 +100,126 @@ export async function budget(_args, { env = process.env, out = process.stdout, f
   return 0;
 }
 
+// The Claude meter is for Claude Code on the person's own login, on a router that has it.
+function claudeLimitsOn(options) {
+  const { agent, ownModel, me } = options;
+  return agent === 'claude' && typeof ownModel === 'function' && Boolean(me)
+    && typeof me === 'object' && Object.hasOwn(me, 'claude_limits');
+}
+
+function finite(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function moment(value) {
+  return finite(value) && !Number.isNaN(new Date(value).getTime());
+}
+
+function windowPart(raw, at) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { used_pct: used, passed_pct: passed, resets_ms: resets, read_ms: read } = raw;
+  if (![used, passed, resets, read].every(finite) || !moment(resets) || resets <= at) return null;
+  return { used_pct: used, passed_pct: passed, resets_ms: resets, read_ms: read };
+}
+
+function textOrNull(value) {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') return undefined;
+  return terminalText(value) || null;
+}
+
+function limitPart(raw, at) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const until = raw.until_ms;
+  if (!moment(until) || until <= at) return null;
+  const to = textOrNull(raw.to);
+  const model = textOrNull(raw.model);
+  if (to === undefined || model === undefined) return null;
+  return { until_ms: until, to, model };
+}
+
+// The router's answer is untrusted: finite numbers, clean text, and a malformed
+// part is left out. A part whose reset has passed is gone.
+function claudeLimitsOf(raw, at) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const week = windowPart(raw.week, at);
+  const session = windowPart(raw.session, at);
+  const limit = limitPart(raw.limit, at);
+  if (!week && !session && !limit) return null;
+  return { week, session, limit };
+}
+
+function validZone(zone) {
+  if (typeof zone !== 'string' || !zone.trim()) return undefined;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return zone;
+  } catch { return undefined; }
+}
+
+function resetText(ms, now, zone) {
+  const format = new Intl.DateTimeFormat('en-US', {
+    timeZone: validZone(zone), weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  const read = (at) => Object.fromEntries(format.formatToParts(new Date(at)).map((p) => [p.type, p.value]));
+  const at = read(ms);
+  const here = read(now);
+  const time = `${at.hour}:${at.minute}`;
+  return ['year', 'month', 'day'].every((p) => at[p] === here[p]) ? time : `${at.weekday} ${time}`;
+}
+
+// Claude Code writes [1m] behind a model on its long window; the router names it without.
+const plainModel = (name) => String(name || '').toLowerCase().replace(/\[1m\]$/, '');
+
+function claudeLine(limits, selected, now, zone) {
+  if (!limits) return '';
+  const { week, session, limit } = limits;
+  if (limit && (limit.model === null || plainModel(limit.model) === plainModel(selected))) {
+    const nowOn = limit.to ? `, now on ${readableName(limit.to)}` : '';
+    return `Claude limit reached${nowOn}, Claude back ${resetText(limit.until_ms, now, zone)}`;
+  }
+  const fuller = session && (!week || session.used_pct > week.used_pct) ? session : week;
+  if (!fuller) return '';
+  const kind = fuller === session ? 'session' : 'week';
+  return `Claude ${kind} ${Math.trunc(fuller.used_pct)}% used, resets ${resetText(fuller.resets_ms, now, zone)}`;
+}
+
+function budgetLine(row, options) {
+  const label = options.models.find((m) => m.id === row.model)?.display_name || readableName(row.model);
+  return `${label} · ${phrase(row)}`;
+}
+
+function snapshotOf(options, rows, me, at) {
+  const lines = rows.map((r) => [r.model, budgetLine(r, options)]);
+  // The router already resolved this id. Only picker names follow mappings.
+  const id = typeof me?.last_model === 'string' ? me.last_model : null;
+  const actual = id && !options.ownModel?.(id) && rowsOf(me).find((r) => r.model === id);
+  const last = actual ? budgetLine(actual, options) : id;
+  if (!claudeLimitsOn(options)) return { until: at + MINUTE, last, lines };
+  const limits = claudeLimitsOf(me?.claude_limits, at);
+  // This session's own last answer says it best; the router's `to` is of the person's last fallback.
+  if (limits?.limit && id && !isClaudeModel(id)) limits.limit.to = terminalText(id);
+  const resets = [limits?.week?.resets_ms, limits?.session?.resets_ms, limits?.limit?.until_ms]
+    .filter((t) => finite(t) && t > at);
+  return { until: Math.min(at + MINUTE, ...resets), last, lines, limitsOn: true, limits };
+}
+
 // A fresh status command runs on every redraw. Only its parent polls, even with multiple
-// readers. Store just the lines in this launch's private directory, never /me or a credential.
+// readers. Store just the lines and the cleaned limits in this launch's private directory,
+// never /me itself or a credential.
 function watch(file, options, initial) {
-  const { baseUrl, key, fetchImpl, session, models, readAt } = options;
+  const { baseUrl, key, fetchImpl, session, readAt } = options;
+  const limits = claudeLimitsOn(options);
   let stopped = false;
-  const line = (r) => {
-    const label = models.find((m) => m.id === r.model)?.display_name || readableName(r.model);
-    return `${label} · ${phrase(r)}`;
-  };
   const publish = (rows, me, at = Date.now()) => {
-    const lines = rows.map((r) => [r.model, line(r)]);
-    // The router already resolved this id. Only picker names follow mappings.
-    const id = typeof me?.last_model === 'string' ? me.last_model : null;
-    const actual = id && !options.ownModel?.(id) && rowsOf(me).find((r) => r.model === id);
-    const last = actual ? line(actual) : id;
     try {
       const tmp = file + '.tmp';
-      fs.writeFileSync(tmp, JSON.stringify({ until: at + MINUTE, last, lines }), { mode: 0o600 });
+      fs.writeFileSync(tmp, JSON.stringify(snapshotOf(options, rows, me, at)), { mode: 0o600 });
       fs.renameSync(tmp, file);
     } catch { /* unreadable or expired means no line */ }
   };
-  publish(initial, null, readAt);
+  publish(initial, limits ? options.me : null, readAt);
   // Readers touch a separate file, even for an expired snapshot. Publishing never
   // counts as a redraw. An idle session checks only this local timestamp.
   const seen = file + '.seen';
@@ -137,7 +235,7 @@ function watch(file, options, initial) {
       if (stopped) return;
       const rows = forAgent(me, options);
       publish(rows, me);
-      if (!Array.isArray(me?.model_budgets) || me.model_budgets.length) schedule(MINUTE);
+      if (limits || !Array.isArray(me?.model_budgets) || me.model_budgets.length) schedule(MINUTE);
     }, delay + Math.floor(Math.random() * 5000));
     timer.unref();
   }
@@ -145,11 +243,15 @@ function watch(file, options, initial) {
   return () => { stopped = true; clearTimeout(timer); };
 }
 
-export function statusBudget(file, selected, now) {
+export function statusBudget(file, selected, now, timeZone) {
   try {
     if (fs.existsSync(file + '.seen')) fs.utimesSync(file + '.seen', now / 1000, now / 1000);
-    const { until, last, lines } = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (now >= until) return '';
+    const snapshot = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (now >= snapshot.until) return '';
+    const { last, lines } = snapshot;
+    if (snapshot.limitsOn && isClaudeModel(selected)) {
+      return terminalText(claudeLine(snapshot.limits, selected, now, timeZone));
+    }
     if (!selected || selected === 'hyai/auto') return terminalText(last || selected);
     return terminalText(new Map(lines).get(selected) || selected);
   } catch { return ''; }
@@ -162,7 +264,8 @@ export async function withBudgets(options, prepare) {
   const choices = { targets: targetsFor(me, agent), modelOrder: me?.model_order };
   const live = agent === 'claude' || agent === 'pi';
   const waiting = live && me && !Array.isArray(me.model_budgets);
-  if (!budgets.length && !waiting) return prepare({ cacheDir, budgets, ...choices });
+  const limits = claudeLimitsOn(options);
+  if (!budgets.length && !waiting && !limits) return prepare({ cacheDir, budgets, ...choices });
   fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
   const dir = fs.mkdtempSync(path.join(cacheDir, 'session-'));
   const budgetFile = live ? path.join(dir, 'budget.json') : null;
@@ -181,7 +284,7 @@ export async function withBudgets(options, prepare) {
   process.once('SIGINT', interrupt);
   try {
     // Picker files without amounts keep their usual lifetime.
-    const launch = await prepare({ cacheDir: waiting ? cacheDir : dir, keepDir: cacheDir, budgets, budgetFile, ...choices });
+    const launch = await prepare({ cacheDir: waiting ? cacheDir : dir, keepDir: cacheDir, budgets, budgetFile, limits, ...choices });
     const row = budgets.find((r) => r.model === main);
     if (!live || launch.customStatus || !row) {
       if (row) err.write(`hyai code: ${row.model} · ${phrase(row)}\n`);
