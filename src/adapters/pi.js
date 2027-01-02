@@ -26,6 +26,8 @@ import { probeEnv } from '../probe-env.js';
 //   - `--provider <name> --model <id>` picks the start model for this run without saving it
 //   - a model's `thinkingLevelMap` maps Pi's levels to the values the source takes; null marks a
 //     level the model does not take. Pi sends the mapped value as `reasoning_effort`
+//   - `off` is a key of that map too: with a string there, Pi sends it as the effort at off (read
+//     in Pi 1.12.0's docs/models.md and measured on a seat, 1 Jan 2027); left out, off sends none
 //   - PI_CODING_AGENT_DIR replaces Pi's agent directory (~/.pi/agent): settings, models.json,
 //     auth.json, mcp.json, extensions and the sessions folder
 //
@@ -129,6 +131,11 @@ function seesImages(row) {
  * Pi's thinking levels for a router row, or null when the router names no efforts for it: then
  * the model is listed without reasoning and Pi sends no effort at all (bare models get what the
  * user sends, nothing of ours). A level the source does not take is null, so Pi never offers it.
+ *
+ * `off`: Pi sends no effort at off, and a source that thinks when no level is named
+ * then thinks on (a Blast seat, 1 Jan 2027: 1,100 to 2,000 thinking tokens a turn at
+ * `--thinking off`). A source that takes `none` gets that word at off, so the person's off is
+ * off. Where the router does not list `none`, off sends nothing, as before.
  */
 export function thinkingLevelMap(row) {
   if (!row || !Array.isArray(row.reasoning_effort_values) || row.reasoning_effort_values.length === 0) return null;
@@ -136,7 +143,7 @@ export function thinkingLevelMap(row) {
   const map = {};
   for (const level of THINKING_LEVELS) map[level] = accepted.has(level) ? level : null;
   if (!Object.values(map).some(Boolean)) return null;
-  return map;
+  return accepted.has('none') ? { off: 'none', ...map } : map;
 }
 
 function modelEntry(row, routerSeesFor) {

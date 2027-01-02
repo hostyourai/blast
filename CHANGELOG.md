@@ -13,6 +13,20 @@ or by hand (the flag is what npm 12 needs, an older npm ignores it):
 
 ## [Unreleased]
 
+## [0.39.5] - 2027-01-01
+
+### Fixed
+- Thinking off is off in Pi. On a model that thinks when no level is named
+  (the model of a Blast seat), `--thinking off` and the off level of
+  `/thinking` still thought on every turn: Pi sends no level at off. Where the
+  router lists `none` for a model, off now sends it and the turn answers
+  without thinking. On any other model off sends nothing, as before.
+- OpenCode's variant switch reaches the model. OpenCode sent no thinking level
+  at any variant, because the model entry hyai wrote named none. A model the
+  router names thinking levels for now has them as its variants (on a Blast
+  seat: none, low, high, xhigh, max), and a level the model refuses is not
+  offered. A model without levels gets nothing set.
+
 ## [0.39.4] - 2026-12-31
 
 ### Added

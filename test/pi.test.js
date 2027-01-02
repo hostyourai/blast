@@ -89,6 +89,18 @@ test('buildConfig on a team router: every model takes an image', () => {
   for (const m of models.providers[PROVIDER_ID].models) assert.deepEqual(m.input, ['text', 'image']);
 });
 
+// On a Blast seat `--thinking off` still thought for 1,100 to 2,000 tokens a turn. Pi
+// sends no effort at off, and the box thinks when no level is named. The box does take `none`.
+test('thinkingLevelMap: off switches thinking off on a source that takes none, and only there', () => {
+  const box = { reasoning_effort_values: ['none', 'low', 'high', 'xhigh', 'max'] };
+  assert.deepEqual(thinkingLevelMap(box), { off: 'none', minimal: null, low: 'low', medium: null, high: 'high', xhigh: 'xhigh', max: 'max' });
+  assert.deepEqual(thinkingLevelMap({ reasoning_effort_values: ['None', 'LOW'] }), { off: 'none', minimal: null, low: 'low', medium: null, high: null, xhigh: null, max: null });
+  // A source that is not known to take `none` gets nothing of ours at off, as before.
+  assert.equal('off' in thinkingLevelMap(ROWS[0]), false);
+  const { models } = buildConfig({ baseUrl: 'https://blast.route.hostyourai.com/v1', models: [{ id: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', ...box }], model: 'deepseek-ai/DeepSeek-V4.1-Flash-1214' });
+  assert.equal(models.providers[PROVIDER_ID].models[0].thinkingLevelMap.off, 'none', 'the level reaches Pi in the model entry');
+});
+
 test('thinkingLevelMap: only the efforts the source takes, the rest unsupported', () => {
   assert.deepEqual(thinkingLevelMap(ROWS[0]), { minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: null, max: null });
   assert.equal(thinkingLevelMap(ROWS[1]), null);

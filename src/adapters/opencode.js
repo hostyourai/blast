@@ -190,8 +190,31 @@ export function sessionEnv(telemetry) {
   return Object.fromEntries(seatHeaders(telemetry).map(([name, value]) => [seatHeaderEnv(name), String(value)]));
 }
 
+/** OpenCode's names for a thinking level, lowest first; the router's values use the same words. */
+const THINKING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/**
+ * The variants of a model that thinks, or null for a model the router names no
+ * thinking level for: bare models get nothing of ours. A variant is what OpenCode's variant
+ * switch (and `--variant`) picks from; `reasoningEffort` is the option its OpenAI-compatible
+ * client sends as `reasoning_effort`. Without an entry OpenCode sent no level at all, whatever
+ * the person picked (measured on a seat, 1 Jan 2027). A level the source refuses is switched
+ * off, so OpenCode's own low, medium and high never offer one that ends the turn with a 400.
+ */
+export function variantsFor(row) {
+  if (!row || !Array.isArray(row.reasoning_effort_values)) return null;
+  const takes = new Set(row.reasoning_effort_values.map((v) => String(v).toLowerCase()));
+  if (!THINKING_LEVELS.some((level) => level !== 'none' && takes.has(level))) return null;
+  return Object.fromEntries(THINKING_LEVELS.map((level) => [level, takes.has(level) ? { reasoningEffort: level } : { disabled: true }]));
+}
+
 function modelEntry(row, routerSeesFor = false) {
   const entry = { name: pickerName(row), tool_call: true };
+  const variants = variantsFor(row);
+  if (variants) {
+    entry.reasoning = true;
+    entry.variants = variants;
+  }
   if (routerSeesFor || seesImages(row)) {
     entry.attachment = true;
     entry.modalities = { input: ['text', 'image'], output: ['text'] };

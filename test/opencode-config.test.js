@@ -74,6 +74,32 @@ test('the output budget follows the measured maximum of the router, bounded by a
   assert.equal(m['c/unmeasured'].limit.output, 32768);
 });
 
+// OpenCode sent no thinking level at any variant, because the model entry named none.
+// Measured on a seat on 1 Jan 2027 with these entries: none 0 thinking tokens, low, high and max
+// each reach the box as that level.
+test('a model that thinks gets its own levels as OpenCode variants, and no level it refuses', () => {
+  const box = { id: 'deepseek-ai/DeepSeek-V4.1-Flash-1214', context_length: 262144, reasoning_effort_values: ['none', 'low', 'high', 'xhigh', 'max'] };
+  assert.deepEqual(opencode.variantsFor(box), {
+    none: { reasoningEffort: 'none' },
+    minimal: { disabled: true },
+    low: { reasoningEffort: 'low' },
+    medium: { disabled: true },
+    high: { reasoningEffort: 'high' },
+    xhigh: { reasoningEffort: 'xhigh' },
+    max: { reasoningEffort: 'max' },
+  });
+  const config = opencode.buildConfig({ baseUrl: 'https://blast.route.hostyourai.com/v1', models: [box, { id: 'qwen/Qwen3.8-27B', context_length: 65536 }], model: box.id });
+  const [thinker, plain] = [config.provider[opencode.PROVIDER_ID].models[box.id], config.provider[opencode.PROVIDER_ID].models['qwen/Qwen3.8-27B']];
+  assert.equal(thinker.reasoning, true);
+  assert.deepEqual(Object.keys(thinker.variants).filter((k) => !thinker.variants[k].disabled), ['none', 'low', 'high', 'xhigh', 'max']);
+  // Bare models get nothing set: no list from the router, or a list without a thinking level.
+  assert.equal(plain.reasoning, undefined);
+  assert.equal(plain.variants, undefined);
+  assert.equal(opencode.variantsFor({ reasoning_effort_values: [] }), null);
+  assert.equal(opencode.variantsFor({ reasoning_effort_values: ['none'] }), null);
+  assert.equal(opencode.variantsFor({}), null);
+});
+
 test('the picker shows the measured writing speed', () => {
   const config = opencode.buildConfig({
     baseUrl: 'https://hostyourai.com/api/v1',
